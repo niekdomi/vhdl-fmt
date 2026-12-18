@@ -64,3 +64,6 @@ strip = "symbols"
 lto = "fat"
 panic = "abort"
 codegen-units = 1
+
+[dev-dependencies]
+similar = "3.3.0"
