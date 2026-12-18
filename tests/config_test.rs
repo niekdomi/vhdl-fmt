@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use vhdl_fmt::config::{CasingMode, FormatConfig};
 use vhdl_lang::VHDLStandard;
 

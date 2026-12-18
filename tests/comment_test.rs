@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 mod common;
 use common::assert_format;
 
