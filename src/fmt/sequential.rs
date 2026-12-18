@@ -204,11 +204,11 @@ impl<'a> Formatter<'a> {
             AssignmentRightHand::Simple(v) => target
                 .append(self.space())
                 .append(op)
-                .append(self.after_token(op_tok, value(self, v))),
+                .append(self.after_token(op_tok, || value(self, v))),
             AssignmentRightHand::Conditional(conds) => target
                 .append(self.space())
                 .append(op)
-                .append(self.after_token(op_tok, self.format_conditionals(conds, &value))),
+                .append(self.after_token(op_tok, || self.format_conditionals(conds, &value))),
             AssignmentRightHand::Selected(sel) => {
                 let items: Vec<ListItem<'a>> = sel
                     .alternatives
@@ -249,7 +249,7 @@ impl<'a> Formatter<'a> {
 
     /// `a when c1 else b when c2 else c`, aligned under the first value when
     /// it does not fit on one line.
-    fn format_conditionals<T, F>(&self, conds: &Conditionals<T>, value: &F) -> Doc<'a>
+    pub fn format_conditionals<T, F>(&self, conds: &Conditionals<T>, value: &F) -> Doc<'a>
     where
         F: Fn(&Self, &T) -> Doc<'a>,
     {

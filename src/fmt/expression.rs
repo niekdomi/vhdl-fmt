@@ -1,8 +1,8 @@
 use vhdl_lang::ast::token_range::WithTokenSpan;
 use vhdl_lang::ast::{
-    Allocator, Choice, Direction, DiscreteRange, ElementAssociation, Expression, Literal, Operator,
-    PhysicalLiteral, QualifiedExpression, Range, ResolutionIndication, SubtypeConstraint,
-    SubtypeIndication,
+    Allocator, Choice, ConditionalExpression, Direction, DiscreteRange, ElementAssociation,
+    ElementResolution, Expression, Literal, Operator, PhysicalLiteral, QualifiedExpression, Range,
+    ResolutionIndication, SubtypeConstraint, SubtypeIndication,
 };
 use vhdl_lang::{HasTokenSpan, TokenId};
 
@@ -13,41 +13,48 @@ impl<'a> Formatter<'a> {
     // Expressions
     // -------------------------------------------------------------------------
 
-    /// An expression preceded by the leading comments of its first token
-    /// (for expressions after `:=` or `=>`).
-    pub fn format_expression_with_leading(&self, expr: &WithTokenSpan<Expression>) -> Doc<'a> {
-        self.leading_comments(expr.get_start_token())
-            .append(self.format_expression(expr.as_ref()))
+    /// ` <expr>` after an operator token such as `:=` or `=>` (the token in
+    /// front of `expr`); see [`Self::after_token`].
+    #[must_use]
+    pub fn after_operator(&self, expr: &WithTokenSpan<Expression>) -> Doc<'a> {
+        self.after_token(expr.get_start_token() - 1, || self.format_expression(expr.as_ref()))
     }
 
-    /// ` <expr>` after an operator token such as `:=` or `=>`.  A comment
-    /// after the operator or in front of the expression puts the expression
-    /// on its own, indented line.
-    pub fn after_operator(&self, op: Option<TokenId>, expr: &WithTokenSpan<Expression>) -> Doc<'a> {
-        let op_comment = op.is_some_and(|t| self.has_trailing_comment(t));
-        if !op_comment && !self.has_leading_comments(expr.get_start_token()) {
-            return self.space().append(self.format_expression(expr.as_ref()));
+    /// A VHDL-2019 conditional expression (`a when c else b`), or a plain
+    /// expression.
+    #[must_use]
+    pub fn format_conditional_expression(
+        &self,
+        expr: WithTokenSpan<&ConditionalExpression>,
+    ) -> Doc<'a> {
+        match expr.item {
+            ConditionalExpression::Simple(e) => {
+                self.format_expression(WithTokenSpan::new(e, expr.span))
+            }
+            ConditionalExpression::Conditional(conds) => self
+                .format_conditionals(conds, &|f: &Self, e: &WithTokenSpan<Expression>| {
+                    f.format_expression(e.as_ref())
+                }),
         }
-        let sep = self.opt(op, |t| self.trailing_comment(t));
-        self.nest(sep.append(self.hardline()).append(self.format_expression_with_leading(expr)))
     }
 
     /// ` <doc>` after the operator token `op` (`<=`, `:=`, ...), where `doc`
-    /// starts at the token after `op`.  Like [`Self::after_operator`], a
-    /// comment after the operator or in front of `doc` puts `doc` on its own,
-    /// indented line.
+    /// starts at the token after `op`.  A comment after the operator or in
+    /// front of `doc` puts `doc` on its own, indented line.
     #[must_use]
-    pub fn after_token(&self, op: TokenId, doc: Doc<'a>) -> Doc<'a> {
+    ///
+    /// `doc` is built only after those comments are taken, so that nothing
+    /// inside it claims them.
+    pub fn after_token<F: FnOnce() -> Doc<'a>>(&self, op: TokenId, doc: F) -> Doc<'a> {
         let next = op + 1;
         if !self.has_trailing_comment(op) && !self.has_leading_comments(next) {
-            return self.space().append(doc);
+            return self.space().append(doc());
         }
-        self.nest(
-            self.trailing_comment(op)
-                .append(self.hardline())
-                .append(self.leading_comments(next))
-                .append(doc),
-        )
+        let comments = self
+            .trailing_comment(op)
+            .append(self.hardline())
+            .append(self.leading_comments(next));
+        self.nest(comments.append(doc()))
     }
 
     #[must_use]
@@ -113,7 +120,7 @@ impl<'a> Formatter<'a> {
                 .append(
                     self.trailing_then(expr.span.start_token, self.nil())
                         .append(self.leading_comments(inner.get_start_token()))
-                        .append(self.format_expression((**inner).as_ref()))
+                        .append(self.format_conditional_expression((**inner).as_ref()))
                         .align(),
                 )
                 .append(self.punct(")")),
@@ -208,7 +215,7 @@ impl<'a> Formatter<'a> {
             ElementAssociation::Named(choices, expr) => self
                 .format_choices(choices)
                 .append(self.punct(" =>"))
-                .append(self.after_operator(self.prev_token(expr.get_start_token()), expr)),
+                .append(self.after_operator(expr)),
         }
     }
 
@@ -266,15 +273,19 @@ impl<'a> Formatter<'a> {
     fn format_resolution_indication(&self, res: &ResolutionIndication) -> Doc<'a> {
         match res {
             ResolutionIndication::FunctionName(name) => self.format_name(&name.item),
-            ResolutionIndication::ArrayElement(name) => self.parens(self.format_name(&name.item)),
-            ResolutionIndication::Record(record) => {
-                let items = record.item.iter().map(|elem| {
-                    self.ident(&elem.ident.item.name_utf8())
-                        .append(self.space())
-                        .append(self.format_resolution_indication(&elem.resolution))
-                });
-                self.parens(self.intersperse(items, self.text(", ")))
-            }
+            ResolutionIndication::Element(element) => match &element.item {
+                ElementResolution::Array(inner) => {
+                    self.parens(self.format_resolution_indication(inner))
+                }
+                ElementResolution::Record(record) => {
+                    let items = record.iter().map(|elem| {
+                        self.ident(&elem.ident.item.name_utf8())
+                            .append(self.space())
+                            .append(self.format_resolution_indication(&elem.resolution))
+                    });
+                    self.parens(self.intersperse(items, self.text(", ")))
+                }
+            },
         }
     }
 

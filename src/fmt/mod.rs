@@ -1,3 +1,10 @@
+// `Formatter` is implemented in one module per syntax area (design units,
+// declarations, statements, ...).
+#![allow(
+    clippy::multiple_inherent_impl,
+    reason = "Formatter is implemented across one module per syntax area"
+)]
+
 pub mod attr;
 pub mod concurrent;
 pub mod declaration;

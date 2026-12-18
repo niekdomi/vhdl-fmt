@@ -9,7 +9,10 @@ pretty = "0.12.5"
 rayon = "1.10"
 serde = { version = "1.0", features = ["derive"] }
 toml = "1.0.6"
-vhdl_lang = "0.86.0"
+vhdl_lang = "0.88.0"
+
+[dev-dependencies]
+similar = "3.3.0"
 
 [lints.clippy]
 allow_attributes_without_reason = "deny"
@@ -64,6 +67,3 @@ strip = "symbols"
 lto = "fat"
 panic = "abort"
 codegen-units = 1
-
-[dev-dependencies]
-similar = "3.3.0"

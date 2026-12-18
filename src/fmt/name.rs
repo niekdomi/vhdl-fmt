@@ -128,7 +128,7 @@ impl<'a> Formatter<'a> {
     fn format_actual(&self, el: &AssociationElement) -> Doc<'a> {
         match &el.actual.item {
             ActualPart::Expression(expr) => {
-                self.format_expression(WithTokenSpan::new(expr, el.actual.span))
+                self.format_conditional_expression(WithTokenSpan::new(expr, el.actual.span))
             }
             ActualPart::Open => self.kw("open"),
         }

@@ -1,12 +1,12 @@
 use vhdl_lang::ast::token_range::WithTokenSpan;
 use vhdl_lang::ast::{
     AliasDeclaration, ArrayIndex, Attribute, AttributeDeclaration, AttributeSpecification,
-    BindingIndication, ComponentDeclaration, ComponentSpecification, ConfigurationSpecification,
-    Declaration, ElementDeclaration, EntityAspect, EntityClass, EntityName, EnumerationLiteral,
-    FileDeclaration, InstantiationList, LibraryClause, ModeViewDeclaration, ObjectDeclaration,
-    PackageInstantiation, PhysicalTypeDeclaration, ProtectedTypeBody, ProtectedTypeDeclaration,
-    ProtectedTypeDeclarativeItem, SubtypeIndication, TypeDeclaration, TypeDefinition, UseClause,
-    VUnitBindingIndication,
+    BindingIndication, ComponentDeclaration, ComponentSpecification, ConditionalExpression,
+    ConfigurationSpecification, Declaration, ElementDeclaration, EntityAspect, EntityClass,
+    EntityName, EnumerationLiteral, FileDeclaration, InstantiationList, LibraryClause,
+    ModeViewDeclaration, ObjectDeclaration, PackageInstantiation, PhysicalTypeDeclaration,
+    ProtectedTypeBody, ProtectedTypeDeclaration, ProtectedTypeDeclarativeItem, SubtypeIndication,
+    TypeDeclaration, TypeDefinition, UseClause, VUnitBindingIndication,
 };
 use vhdl_lang::{HasTokenSpan, TokenId};
 
@@ -142,9 +142,10 @@ impl<'a> Formatter<'a> {
 
     /// ` := <expr>` for a default value.  Comments after `:=` or in front of
     /// the expression push the expression onto its own (indented) line.
-    pub fn format_default(&self, expr: &WithTokenSpan<vhdl_lang::ast::Expression>) -> Doc<'a> {
-        self.punct(" :=")
-            .append(self.after_operator(self.prev_token(expr.get_start_token()), expr))
+    pub fn format_default(&self, expr: &WithTokenSpan<ConditionalExpression>) -> Doc<'a> {
+        self.punct(" :=").append(self.after_token(expr.get_start_token() - 1, || {
+            self.format_conditional_expression(expr.as_ref())
+        }))
     }
 
     // -------------------------------------------------------------------------
@@ -182,44 +183,40 @@ impl<'a> Formatter<'a> {
         let name_str = decl.ident.tree.item.name_utf8();
         let name = self.ident(&name_str);
         let end = || self.rfind_kind(decl.get_end_token(), "end", 5);
-        let (keyword, def) = match &decl.def {
+        let keyword = match &decl.def {
             TypeDefinition::Incomplete(_) => {
                 return self.kw("type").append(self.space()).append(name).append(self.punct(";"));
             }
-            TypeDefinition::Subtype(subtype) => {
-                ("subtype", self.format_subtype_indication(subtype))
-            }
-            TypeDefinition::Enumeration(_) => ("type", self.format_enumeration(decl)),
+            TypeDefinition::Subtype(_) => "subtype",
+            _ => "type",
+        };
+        // Built after the comments around `is` are taken (see `after_token`).
+        let def = || match &decl.def {
+            TypeDefinition::Incomplete(_) => self.nil(),
+            TypeDefinition::Subtype(subtype) => self.format_subtype_indication(subtype),
+            TypeDefinition::Enumeration(_) => self.format_enumeration(decl),
             TypeDefinition::Numeric(range) => {
-                ("type", self.kw("range").append(self.space()).append(self.format_range(range)))
+                self.kw("range").append(self.space()).append(self.format_range(range))
             }
-            TypeDefinition::Physical(phys) => {
-                ("type", self.format_physical_type(phys, &name_str, end()))
-            }
-            TypeDefinition::Array(indices, _, subtype) => {
-                ("type", self.format_array_type(indices, subtype))
-            }
+            TypeDefinition::Physical(phys) => self.format_physical_type(phys, &name_str, end()),
+            TypeDefinition::Array(indices, _, subtype) => self.format_array_type(indices, subtype),
             TypeDefinition::Record(elements) => {
                 let record_token = self.find_kind(decl.ident.tree.token, "record", 2);
-                ("type", self.format_record_type(elements, &name_str, record_token, end()))
+                self.format_record_type(elements, &name_str, record_token, end())
             }
-            TypeDefinition::Access(subtype) => (
-                "type",
-                self.kw("access")
-                    .append(self.space())
-                    .append(self.format_subtype_indication(subtype)),
-            ),
-            TypeDefinition::File(name) => (
-                "type",
-                self.kws(&["file", "of"])
-                    .append(self.space())
-                    .append(self.format_name(&name.item)),
-            ),
+            TypeDefinition::Access(subtype) => self
+                .kw("access")
+                .append(self.space())
+                .append(self.format_subtype_indication(subtype)),
+            TypeDefinition::File(name) => self
+                .kws(&["file", "of"])
+                .append(self.space())
+                .append(self.format_name(&name.item)),
             TypeDefinition::Protected(prot) => {
-                ("type", self.format_protected_type_declaration(prot, &name_str, end()))
+                self.format_protected_type_declaration(prot, &name_str, end())
             }
             TypeDefinition::ProtectedBody(body) => {
-                ("type", self.format_protected_type_body(body, &name_str, end()))
+                self.format_protected_type_body(body, &name_str, end())
             }
         };
         self.kw(keyword)
@@ -464,7 +461,7 @@ impl<'a> Formatter<'a> {
             .append(self.space())
             .append(self.kw("is"))
             .append(self.space())
-            .append(self.format_expression(spec.expr.as_ref()))
+            .append(self.format_conditional_expression(spec.expr.as_ref()))
             .append(self.punct(";"))
     }
 

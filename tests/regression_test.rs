@@ -542,3 +542,25 @@ end p;",
 end package p;",
     );
 }
+
+/// The comment in front of the aggregate used to be claimed by the
+/// aggregate itself, leaving a lone `(` line that changed on a second pass.
+#[test]
+fn comment_between_default_operator_and_aggregate() {
+    assert_format(
+        r"package p is
+constant t : table :=
+-- header
+( ('X', '0'),  -- row X
+('0', '1') );
+end p;",
+        r"package p is
+    constant t : table :=
+        -- header
+        (
+            ('X', '0'), -- row X
+            ('0', '1')
+        );
+end package p;",
+    );
+}
