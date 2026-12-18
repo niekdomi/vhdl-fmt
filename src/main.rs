@@ -28,7 +28,6 @@ fn main() {
     let args: Vec<&String> = matches.get_many("files").unwrap().collect();
     let write = matches.get_flag("write");
     let check = matches.get_flag("check");
-    let yolo = matches.get_flag("yolo");
 
     let files = resolve_paths(&args);
     if files.is_empty() {
@@ -51,7 +50,7 @@ fn main() {
                 }
             };
             println!("file: {}", path.display());
-            let Some(formatted) = format_file(path, &source, &config, standard, yolo) else {
+            let Some(formatted) = format_file(path, &source, &config, standard) else {
                 had_error.store(true, Ordering::Relaxed);
                 return;
             };
@@ -80,7 +79,7 @@ fn main() {
                     process::exit(1);
                 }
             };
-            let Some(formatted) = format_file(path, &source, &config, standard, yolo) else {
+            let Some(formatted) = format_file(path, &source, &config, standard) else {
                 process::exit(1);
             };
             print!("{formatted}");
@@ -120,13 +119,6 @@ fn cli() -> Command {
             .value_name("path"),
     )
     .arg(
-        Arg::new("yolo")
-            .long("yolo")
-            .short('y')
-            .help("Skip verification (parse, idempotency, and comment checks)")
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
         Arg::new("standard")
             .long("standard")
             .short('s')
@@ -136,15 +128,14 @@ fn cli() -> Command {
     )
 }
 
-/// Format `source` (read from `path`) and, unless `yolo`, verify the result
-/// (it parses, is stable, and keeps every comment).  Errors are reported on
+/// Format `source` (read from `path`) and verify the result (it parses, is
+/// stable, and keeps every comment).  Errors are reported on
 /// stderr.
 fn format_file(
     path: &Path,
     source: &str,
     config: &FormatConfig,
     standard: VHDLStandard,
-    yolo: bool,
 ) -> Option<String> {
     let formatted = match format_source(source, config, standard) {
         Ok(s) => s,
@@ -153,9 +144,6 @@ fn format_file(
             return None;
         }
     };
-    if yolo {
-        return Some(formatted);
-    }
     match verify_formatting(source, &formatted, config, standard) {
         Ok(stable) => Some(stable),
         Err(e) => {
