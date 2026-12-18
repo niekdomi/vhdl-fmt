@@ -11,52 +11,7 @@ use vhdl_fmt::config::FormatConfig;
 use vhdl_fmt::{format_source, verify_formatting};
 
 fn main() {
-    let matches = Command::new("vhdl-fmt")
-        .version(env!("CARGO_PKG_VERSION"))
-        .about("A fast and opinionated VHDL code formatter")
-        .arg(
-            Arg::new("files")
-                .help("VHDL files or directories to format (directories are searched recursively for .vhd/.vhdl)")
-                .num_args(1..)
-                .required(true),
-        )
-        .arg(
-            Arg::new("write")
-                .long("write")
-                .short('w')
-                .help("Overwrite the input file(s) with the formatted output")
-                .action(ArgAction::SetTrue),
-        )
-        .arg(
-            Arg::new("check")
-                .long("check")
-                .short('c')
-                .help("Check whether file(s) are already formatted; exit non-zero if not")
-                .action(ArgAction::SetTrue),
-        )
-        .arg(
-            Arg::new("location")
-                .long("location")
-                .short('l')
-                .help("Path to a vhdl-fmt.toml configuration file")
-                .value_name("path"),
-        )
-        .arg(
-            Arg::new("yolo")
-                .long("yolo")
-                .short('y')
-                .help("Skip verification (parse, idempotency, and comment checks)")
-                .action(ArgAction::SetTrue),
-        )
-        .arg(
-            Arg::new("standard")
-                .long("standard")
-                .short('s')
-                .help("VHDL standard to use for parsing (93, 08, 19)")
-                .value_name("std")
-                .default_value("08"),
-        )
-        .get_matches();
+    let matches = cli().get_matches();
 
     let config = load_config(matches.get_one::<String>("location").map(Path::new));
 
@@ -95,25 +50,10 @@ fn main() {
                     return;
                 }
             };
-            let formatted = match format_source(&source, &config, standard) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("error: could not parse {}: {}", path.display(), e);
-                    had_error.store(true, Ordering::Relaxed);
-                    return;
-                }
-            };
-            let formatted = if write && !yolo {
-                match verify_formatting(&source, &formatted, &config, standard) {
-                    Ok(stable) => stable,
-                    Err(e) => {
-                        eprintln!("error: verification failed for {}: {}", path.display(), e);
-                        had_error.store(true, Ordering::Relaxed);
-                        return;
-                    }
-                }
-            } else {
-                formatted
+            println!("file: {}", path.display());
+            let Some(formatted) = format_file(path, &source, &config, standard, yolo) else {
+                had_error.store(true, Ordering::Relaxed);
+                return;
             };
             if source == formatted {
                 return;
@@ -140,14 +80,87 @@ fn main() {
                     process::exit(1);
                 }
             };
-            let formatted = match format_source(&source, &config, standard) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("error: could not parse {}: {}", path.display(), e);
-                    process::exit(1);
-                }
+            let Some(formatted) = format_file(path, &source, &config, standard, yolo) else {
+                process::exit(1);
             };
             print!("{formatted}");
+        }
+    }
+}
+
+fn cli() -> Command {
+    Command::new("vhdl-fmt")
+    .version(env!("CARGO_PKG_VERSION"))
+    .about("A fast and opinionated VHDL code formatter")
+    .arg(
+        Arg::new("files")
+            .help("VHDL files or directories to format (directories are searched recursively for .vhd/.vhdl)")
+            .num_args(1..)
+            .required(true),
+    )
+    .arg(
+        Arg::new("write")
+            .long("write")
+            .short('w')
+            .help("Overwrite the input file(s) with the formatted output")
+            .action(ArgAction::SetTrue),
+    )
+    .arg(
+        Arg::new("check")
+            .long("check")
+            .short('c')
+            .help("Check whether file(s) are already formatted; exit non-zero if not")
+            .action(ArgAction::SetTrue),
+    )
+    .arg(
+        Arg::new("location")
+            .long("location")
+            .short('l')
+            .help("Path to a vhdl-fmt.toml configuration file")
+            .value_name("path"),
+    )
+    .arg(
+        Arg::new("yolo")
+            .long("yolo")
+            .short('y')
+            .help("Skip verification (parse, idempotency, and comment checks)")
+            .action(ArgAction::SetTrue),
+    )
+    .arg(
+        Arg::new("standard")
+            .long("standard")
+            .short('s')
+            .help("VHDL standard to use for parsing (93, 08, 19)")
+            .value_name("std")
+            .default_value("08"),
+    )
+}
+
+/// Format `source` (read from `path`) and, unless `yolo`, verify the result
+/// (it parses, is stable, and keeps every comment).  Errors are reported on
+/// stderr.
+fn format_file(
+    path: &Path,
+    source: &str,
+    config: &FormatConfig,
+    standard: VHDLStandard,
+    yolo: bool,
+) -> Option<String> {
+    let formatted = match format_source(source, config, standard) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: could not parse {}: {}", path.display(), e);
+            return None;
+        }
+    };
+    if yolo {
+        return Some(formatted);
+    }
+    match verify_formatting(source, &formatted, config, standard) {
+        Ok(stable) => Some(stable),
+        Err(e) => {
+            eprintln!("error: verification failed for {}: {}", path.display(), e);
+            None
         }
     }
 }
