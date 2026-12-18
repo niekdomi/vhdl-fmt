@@ -1,3 +1,7 @@
+// `config::FormatConfig` and friends are part of the public API: keep the
+// established names.
+#![expect(clippy::module_name_repetitions, reason = "public API names")]
+
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -58,11 +62,12 @@ pub enum CasingMode {
 }
 
 impl CasingMode {
+    #[must_use]
     pub fn apply(&self, s: &str) -> String {
         match self {
-            CasingMode::Preserve => s.to_string(),
-            CasingMode::LowerCase => s.to_lowercase(),
-            CasingMode::UpperCase => s.to_uppercase(),
+            Self::Preserve => s.to_string(),
+            Self::LowerCase => s.to_lowercase(),
+            Self::UpperCase => s.to_uppercase(),
         }
     }
 }

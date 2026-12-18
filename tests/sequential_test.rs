@@ -4,10 +4,9 @@ use common::assert_format;
 
 fn wrap(stmts: &str) -> String {
     format!(
-        r#"architecture rtl of e is begin process begin
+        r"architecture rtl of e is begin process begin
 {stmts}
-end process; end rtl;"#,
-        stmts = stmts
+end process; end rtl;"
     )
 }
 
@@ -19,13 +18,13 @@ end process; end rtl;"#,
 fn wait_unconditional() {
     assert_format(
         &wrap("wait;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
         wait;
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -55,13 +54,13 @@ end architecture rtl;"#,
 fn variable_assignment() {
     assert_format(
         &wrap("v := 42;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
         v := 42;
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -73,13 +72,13 @@ end architecture rtl;"#,
 fn signal_assignment_after() {
     assert_format(
         &wrap("s <= transport '1' after 10 ns;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
         s <= transport '1' after 10 ns;
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -91,13 +90,13 @@ end architecture rtl;"#,
 fn signal_assignment_waveform() {
     assert_format(
         &wrap("s <= '0', '1' after 10 ns;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
         s <= '0', '1' after 10 ns;
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -109,7 +108,7 @@ end architecture rtl;"#,
 fn if_then_else() {
     assert_format(
         &wrap("if cond then v := 1; else v := 0; end if;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
@@ -119,7 +118,7 @@ begin
             v := 0;
         end if;
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -129,7 +128,7 @@ fn if_then_else_with_comments() {
         &wrap(
             "-- leading comment\nif cond then -- then comment\nv := 1; -- assignment comment\nelse -- else comment\nv := 0; -- else assignment\nend if; -- end comment",
         ),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
@@ -140,7 +139,7 @@ begin
             v := 0; -- else assignment
         end if; -- end comment
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -173,7 +172,7 @@ end architecture rtl;"#,
 fn while_loop() {
     assert_format(
         &wrap("while running loop null; end loop;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
@@ -181,7 +180,7 @@ begin
             null;
         end loop;
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -189,7 +188,7 @@ end architecture rtl;"#,
 fn for_loop() {
     assert_format(
         &wrap("for i in 0 to 10 loop v := i; end loop;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
@@ -197,7 +196,7 @@ begin
             v := i;
         end loop;
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -209,7 +208,7 @@ end architecture rtl;"#,
 fn exit_statement() {
     assert_format(
         &wrap("lp : loop exit lp; end loop;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
@@ -217,7 +216,7 @@ begin
             exit lp;
         end loop lp;
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -225,7 +224,7 @@ end architecture rtl;"#,
 fn next_statement() {
     assert_format(
         &wrap("for i in 0 to 9 loop next; end loop;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
@@ -233,7 +232,7 @@ begin
             next;
         end loop;
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -241,7 +240,7 @@ end architecture rtl;"#,
 fn next_with_label_and_condition() {
     assert_format(
         &wrap("lp : for i in 0 to 9 loop next lp when i > 5; end loop;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
@@ -249,7 +248,7 @@ begin
             next lp when i > 5;
         end loop lp;
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -293,13 +292,13 @@ end architecture rtl;"#,
 fn null_statement() {
     assert_format(
         &wrap("null;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
         null;
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -311,13 +310,13 @@ end architecture rtl;"#,
 fn procedure_call_statement() {
     assert_format(
         &wrap("do_something(a, b);"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
         do_something(a, b);
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -329,7 +328,7 @@ end architecture rtl;"#,
 fn bare_loop() {
     assert_format(
         &wrap("loop null; end loop;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
@@ -337,7 +336,7 @@ begin
             null;
         end loop;
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -349,13 +348,13 @@ end architecture rtl;"#,
 fn wait_with_sensitivity() {
     assert_format(
         &wrap("wait on clk, rst;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
         wait on clk, rst;
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -363,13 +362,13 @@ end architecture rtl;"#,
 fn wait_with_condition() {
     assert_format(
         &wrap("wait until clk = '1';"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
         wait until clk = '1';
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -377,13 +376,13 @@ end architecture rtl;"#,
 fn wait_with_timeout() {
     assert_format(
         &wrap("wait for 10 ns;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
         wait for 10 ns;
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -391,13 +390,13 @@ end architecture rtl;"#,
 fn wait_full() {
     assert_format(
         &wrap("wait on clk until clk = '1' for 100 ns;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
         wait on clk until clk = '1' for 100 ns;
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -432,7 +431,7 @@ end architecture rtl;"#,
 fn labeled_if_statement() {
     assert_format(
         &wrap("chk : if cond then v := 1; end if chk;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
@@ -440,7 +439,7 @@ begin
             v := 1;
         end if chk;
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -452,14 +451,14 @@ end architecture rtl;"#,
 fn aligned_variable_assignments() {
     assert_format(
         &wrap("x := 1;\nlong_var := 2;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
         x        := 1;
         long_var := 2;
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -493,7 +492,7 @@ fn while_loop_with_comments() {
         &wrap(
             "-- loop leading\nwhile running loop -- loop comment\nnull; -- body comment\nend loop; -- end comment",
         ),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
@@ -502,7 +501,7 @@ begin
             null; -- body comment
         end loop; -- end comment
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -512,7 +511,7 @@ fn if_then_elsif_with_comments() {
         &wrap(
             "if a then -- a comment\nv := 1;\nelsif b then -- b comment\nv := 2;\nelse -- else comment\nv := 0;\nend if; -- end comment",
         ),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
@@ -524,6 +523,6 @@ begin
             v := 0;
         end if; -- end comment
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }

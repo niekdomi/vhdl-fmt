@@ -4,11 +4,10 @@ use common::assert_format;
 
 fn wrap(body: &str) -> String {
     format!(
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
 {body}
-end architecture rtl;"#,
-        body = body
+end architecture rtl;"
     )
 }
 
@@ -20,11 +19,11 @@ end architecture rtl;"#,
 fn concurrent_procedure_call() {
     assert_format(
         &wrap("check_inputs;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
-    check_inputs();
-end architecture rtl;"#,
-    )
+    check_inputs;
+end architecture rtl;",
+    );
 }
 
 //===----------------------------------------------------------------------===//
@@ -35,14 +34,13 @@ end architecture rtl;"#,
 fn block_statement_simple() {
     assert_format(
         &wrap("blk : block begin end block blk;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     blk: block
     begin
-
     end block blk;
-end architecture rtl;"#,
-    )
+end architecture rtl;",
+    );
 }
 
 //===----------------------------------------------------------------------===//
@@ -53,14 +51,13 @@ end architecture rtl;"#,
 fn process_empty() {
     assert_format(
         &wrap("process begin end process;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
-
     end process;
-end architecture rtl;"#,
-    )
+end architecture rtl;",
+    );
 }
 
 //===----------------------------------------------------------------------===//
@@ -75,7 +72,7 @@ fn concurrent_assert() {
 begin
     assert false report "fail";
 end architecture rtl;"#,
-    )
+    );
 }
 
 //===----------------------------------------------------------------------===//
@@ -86,46 +83,47 @@ end architecture rtl;"#,
 fn concurrent_signal_assignment_simple() {
     assert_format(
         &wrap("y <= a and b;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     y <= a and b;
-end architecture rtl;"#,
-    )
+end architecture rtl;",
+    );
 }
 
 #[test]
 fn concurrent_signal_assignment_conditional() {
     assert_format(
         &wrap("y <= a when sel else b;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     y <= a when sel else b;
-end architecture rtl;"#,
-    )
+end architecture rtl;",
+    );
 }
 
 #[test]
 fn concurrent_signal_assignment_selected() {
     assert_format(
         &wrap("with sel select y <= a when '0', b when '1';"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
-    with sel select y <= a when '0',
-    b when '1';
-end architecture rtl;"#,
-    )
+    with sel select y <=
+        a when '0',
+        b when '1';
+end architecture rtl;",
+    );
 }
 
 #[test]
 fn concurrent_signal_assignment_with_comments() {
     assert_format(
         &wrap("-- leading comment\ny <= a and b; -- trailing comment"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     -- leading comment
     y <= a and b; -- trailing comment
-end architecture rtl;"#,
-    )
+end architecture rtl;",
+    );
 }
 
 //===----------------------------------------------------------------------===//
@@ -136,15 +134,15 @@ end architecture rtl;"#,
 fn component_instantiation() {
     assert_format(
         &wrap("u0 : comp port map(a => a, b => b);"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     u0: component comp
         port map (
             a => a,
             b => b
         );
-end architecture rtl;"#,
-    )
+end architecture rtl;",
+    );
 }
 
 //===----------------------------------------------------------------------===//
@@ -155,41 +153,40 @@ end architecture rtl;"#,
 fn for_generate() {
     assert_format(
         &wrap("gen : for i in 0 to 3 generate end generate gen;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     gen: for i in 0 to 3 generate
-
     end generate gen;
-end architecture rtl;"#,
-    )
+end architecture rtl;",
+    );
 }
 
 #[test]
 fn for_generate_with_statements() {
     assert_format(
         &wrap("gen : for i in 0 to 3 generate y(i) <= a(i) and b; end generate gen;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     gen: for i in 0 to 3 generate
         y(i) <= a(i) and b;
     end generate gen;
-end architecture rtl;"#,
-    )
+end architecture rtl;",
+    );
 }
 
 #[test]
 fn if_generate_with_else() {
     assert_format(
         &wrap("gen : if en = '1' generate y <= a; else generate y <= '0'; end generate gen;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     gen: if en = '1' generate
         y <= a;
     else generate
         y <= '0';
     end generate gen;
-end architecture rtl;"#,
-    )
+end architecture rtl;",
+    );
 }
 
 #[test]
@@ -208,7 +205,7 @@ begin
         y <= '0';
     end generate gen;
 end architecture rtl;"#,
-    )
+    );
 }
 
 #[test]
@@ -226,7 +223,7 @@ begin
             y <= '0';
     end generate gen;
 end architecture rtl;"#,
-    )
+    );
 }
 
 //===----------------------------------------------------------------------===//
@@ -237,57 +234,55 @@ end architecture rtl;"#,
 fn process_with_sensitivity() {
     assert_format(
         &wrap("process(clk, rst) begin end process;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process(clk, rst)
     begin
-
     end process;
-end architecture rtl;"#,
-    )
+end architecture rtl;",
+    );
 }
 
 #[test]
 fn process_with_sensitivity_all() {
     assert_format(
         &wrap("process(all) begin end process;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process(all)
     begin
-
     end process;
-end architecture rtl;"#,
-    )
+end architecture rtl;",
+    );
 }
 
 #[test]
 fn process_with_variable() {
     assert_format(
         &wrap("process variable v : integer := 0; begin null; end process;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
         variable v : integer := 0;
     begin
         null;
     end process;
-end architecture rtl;"#,
-    )
+end architecture rtl;",
+    );
 }
 
 #[test]
 fn process_is_keyword() {
     assert_format(
         &wrap("process is begin null; end process;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process is
     begin
         null;
     end process;
-end architecture rtl;"#,
-    )
+end architecture rtl;",
+    );
 }
 
 //===----------------------------------------------------------------------===//
@@ -298,14 +293,13 @@ end architecture rtl;"#,
 fn block_with_guard() {
     assert_format(
         &wrap("blk : block(en = '1') begin end block blk;"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     blk: block(en = '1')
     begin
-
     end block blk;
-end architecture rtl;"#,
-    )
+end architecture rtl;",
+    );
 }
 
 //===----------------------------------------------------------------------===//
@@ -316,27 +310,27 @@ end architecture rtl;"#,
 fn entity_instantiation() {
     assert_format(
         &wrap("u0 : entity work.comp port map(a => a, b => b);"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     u0: entity work.comp
         port map (
             a => a,
             b => b
         );
-end architecture rtl;"#,
-    )
+end architecture rtl;",
+    );
 }
 
 #[test]
 fn entity_instantiation_with_arch() {
     assert_format(
         &wrap("u0 : entity work.comp(rtl) port map(a => a);"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     u0: entity work.comp(rtl)
         port map (a => a);
-end architecture rtl;"#,
-    )
+end architecture rtl;",
+    );
 }
 
 //===----------------------------------------------------------------------===//
@@ -351,7 +345,7 @@ fn postponed_concurrent_assert() {
 begin
     postponed assert stable report "unstable";
 end architecture rtl;"#,
-    )
+    );
 }
 
 //===----------------------------------------------------------------------===//
@@ -364,15 +358,15 @@ fn process_with_sensitivity_comment() {
         &wrap(
             "-- proc leading\nprocess(clk) -- proc comment\nbegin -- begin comment\nnull; -- null comment\nend process; -- end comment",
         ),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     -- proc leading
     process(clk) -- proc comment
     begin -- begin comment
         null; -- null comment
     end process; -- end comment
-end architecture rtl;"#,
-    )
+end architecture rtl;",
+    );
 }
 
 #[test]
@@ -381,12 +375,12 @@ fn for_generate_with_comments() {
         &wrap(
             "-- gen leading\ngen : for i in 0 to 3 generate -- gen comment\ny <= a; -- stmt comment\nend generate gen; -- end comment",
         ),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     -- gen leading
     gen: for i in 0 to 3 generate -- gen comment
         y <= a; -- stmt comment
     end generate gen; -- end comment
-end architecture rtl;"#,
-    )
+end architecture rtl;",
+    );
 }

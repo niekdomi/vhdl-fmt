@@ -1,60 +1,97 @@
-use pretty::DocAllocator;
-use vhdl_lang::HasTokenSpan;
 use vhdl_lang::ast::token_range::WithTokenSpan;
 use vhdl_lang::ast::{
     AliasDeclaration, ArrayIndex, Attribute, AttributeDeclaration, AttributeSpecification,
-    ComponentDeclaration, Declaration, ElementDeclaration, EntityName, EnumerationLiteral,
-    FileDeclaration, LibraryClause, ModeViewDeclaration, ObjectDeclaration, PackageInstantiation,
-    PhysicalTypeDeclaration, ProtectedTypeBody, ProtectedTypeDeclaration,
+    BindingIndication, ComponentDeclaration, ComponentSpecification, ConfigurationSpecification,
+    Declaration, ElementDeclaration, EntityAspect, EntityClass, EntityName, EnumerationLiteral,
+    FileDeclaration, InstantiationList, LibraryClause, ModeViewDeclaration, ObjectDeclaration,
+    PackageInstantiation, PhysicalTypeDeclaration, ProtectedTypeBody, ProtectedTypeDeclaration,
     ProtectedTypeDeclarativeItem, SubtypeIndication, TypeDeclaration, TypeDefinition, UseClause,
+    VUnitBindingIndication,
 };
+use vhdl_lang::{HasTokenSpan, TokenId};
 
-use crate::fmt::{Doc, Formatter};
+use crate::fmt::{Delims, Doc, Formatter, ListItem, ListLayout};
 
 impl<'a> Formatter<'a> {
     // -------------------------------------------------------------------------
-    // Declaration dispatch
+    // Declaration lists
     // -------------------------------------------------------------------------
 
     pub fn format_declarations(&self, decls: &[WithTokenSpan<Declaration>]) -> Doc<'a> {
+        // `vhdl_lang` splits `attribute a of x, y : c is v;` into one
+        // specification per name, all with the same span: put them back
+        // together.
+        let mut items: Vec<&[WithTokenSpan<Declaration>]> = Vec::new();
+        let mut i = 0;
+        while i < decls.len() {
+            let span = decls[i].span;
+            let len = decls[i..].iter().take_while(|d| d.span == span).count();
+            items.push(&decls[i..i + len]);
+            i += len;
+        }
         self.format_item_list(
-            decls,
-            |d| (d.get_start_token(), d.get_end_token()),
-            super::Formatter::try_group_declarations,
-            super::Formatter::format_declaration_group,
-            Self::format_declaration,
+            &items,
+            |d| (d[0].get_start_token(), d[0].get_end_token()),
+            |d| matches!(d[0].item, Declaration::Object(_)).then_some(()),
+            |f, run| {
+                let objects: Vec<&ObjectDeclaration> = run
+                    .iter()
+                    .filter_map(|d| match &d[0].item {
+                        Declaration::Object(obj) => Some(obj),
+                        _ => None,
+                    })
+                    .collect();
+                if objects.len() == run.len() {
+                    f.format_object_declarations(&objects)
+                } else {
+                    run.iter().map(|d| f.format_declaration_group(d)).collect()
+                }
+            },
         )
     }
 
-    fn try_group_declarations(&self, decls: &[WithTokenSpan<Declaration>], i: usize) -> usize {
-        self.try_group(
-            decls,
-            i,
-            |d| matches!(d.item, Declaration::Object(_)),
-            |d| (d.get_start_token(), d.get_end_token()),
-        )
+    /// Declarations that share one source span (see `format_declarations`).
+    fn format_declaration_group(&self, group: &[WithTokenSpan<Declaration>]) -> Doc<'a> {
+        let specs: Vec<&AttributeSpecification> = group
+            .iter()
+            .filter_map(|d| match &d.item {
+                Declaration::Attribute(Attribute::Specification(spec)) => Some(spec),
+                _ => None,
+            })
+            .collect();
+        match specs.as_slice() {
+            [first, _, ..] if specs.len() == group.len() => {
+                self.format_attribute_specification(first, &specs)
+            }
+            _ => self.format_declaration(&group[0]),
+        }
     }
 
-    fn format_declaration_group(
+    /// Declarations as one block section (`None` when there are none).
+    pub fn declarations_section(
         &self,
         decls: &[WithTokenSpan<Declaration>],
-        start: usize,
-        len: usize,
-    ) -> Vec<Doc<'a>> {
-        let group: Vec<&ObjectDeclaration> = decls[start..start + len]
-            .iter()
-            .filter_map(|d| if let Declaration::Object(obj) = &d.item { Some(obj) } else { None })
-            .collect();
-        self.format_aligned_object_group(&group)
+    ) -> Option<ListItem<'a>> {
+        let (first, last) = decls.first().zip(decls.last())?;
+        Some(ListItem {
+            doc: self.format_declarations(decls),
+            start: first.get_start_token(),
+            end: last.get_end_token(),
+        })
     }
 
     pub fn format_declaration(&self, decl: &WithTokenSpan<Declaration>) -> Doc<'a> {
-        let doc = match &decl.item {
-            Declaration::Object(obj) => self.format_object_declaration(obj),
+        match &decl.item {
+            Declaration::Object(obj) => self.format_object_declarations(&[obj]).remove(0),
             Declaration::File(file) => self.format_file_declaration(file),
             Declaration::Type(type_decl) => self.format_type_declaration(type_decl),
             Declaration::Component(comp) => self.format_component_declaration(comp),
-            Declaration::Attribute(attr) => self.format_attribute(attr),
+            Declaration::Attribute(Attribute::Declaration(decl)) => {
+                self.format_attribute_declaration(decl)
+            }
+            Declaration::Attribute(Attribute::Specification(spec)) => {
+                self.format_attribute_specification(spec, &[spec])
+            }
             Declaration::Alias(alias) => self.format_alias_declaration(alias),
             Declaration::SubprogramDeclaration(sub) => self.format_subprogram_declaration(sub),
             Declaration::SubprogramInstantiation(inst) => {
@@ -65,96 +102,49 @@ impl<'a> Formatter<'a> {
             Declaration::Package(pkg) => self.format_package_instantiation(pkg),
             Declaration::Configuration(config) => self.format_configuration_specification(config),
             Declaration::View(view) => self.format_view_declaration(view),
-        };
-        self.with_comments(decl, doc)
+        }
     }
 
     // -------------------------------------------------------------------------
     // Object declarations (signal, variable, constant, shared variable)
     // -------------------------------------------------------------------------
 
-    pub fn format_object_declaration(&self, obj: &ObjectDeclaration) -> Doc<'a> {
-        let class_kw = self.object_class_kw(obj.class);
+    /// Format consecutive object declarations with aligned `:` and `:=`.
+    /// A single declaration is simply a group of one.
+    fn format_object_declarations(&self, objs: &[&ObjectDeclaration]) -> Vec<Doc<'a>> {
+        let rows: Vec<_> =
+            objs.iter()
+                .map(|obj| {
+                    let prefix = self.object_class_kw(obj.class).append(self.space()).append(
+                        self.ident_list(obj.idents.iter().map(|id| id.tree.item.name_utf8())),
+                    );
+                    let subtype = self.format_subtype_indication(&obj.subtype_indication);
+                    let default = obj.expression.as_ref().map(|e| self.format_default(e));
+                    (self.doc_width(&prefix), prefix, self.doc_width(&subtype), subtype, default)
+                })
+                .collect();
 
-        let idents_doc = self.intersperse(
-            obj.idents.iter().map(|id| self.ident(&id.tree.item.name_utf8())),
-            self.arena.text(", "),
-        );
+        let max_prefix = rows.iter().map(|r| r.0).max().unwrap_or(0);
+        let max_subtype = rows.iter().filter(|r| r.4.is_some()).map(|r| r.2).max().unwrap_or(0);
 
-        let subtype_doc = self.format_subtype_indication(&obj.subtype_indication);
-
-        let default_doc = if let Some(expr) = &obj.expression {
-            self.space()
-                .append(self.punct(":="))
-                .append(self.space())
-                .append(self.format_expression(expr.as_ref()))
-        } else {
-            self.nil()
-        };
-
-        class_kw
-            .append(self.space())
-            .append(idents_doc)
-            .append(self.space())
-            .append(self.punct(":"))
-            .append(self.space())
-            .append(subtype_doc)
-            .append(default_doc)
-            .append(self.punct(";"))
-    }
-
-    /// Format a group of consecutive object declarations with aligned `:` and `:=`.
-    fn format_aligned_object_group(&self, objs: &[&ObjectDeclaration]) -> Vec<Doc<'a>> {
-        let parts: Vec<_> = objs
-            .iter()
-            .map(|obj| {
-                let prefix = self.format_obj_decl_prefix(obj);
-                let prefix_width = self.doc_width(&prefix);
-                let subtype = self.format_subtype_indication(&obj.subtype_indication);
-                let subtype_width = self.doc_width(&subtype);
-                let default =
-                    obj.expression.as_ref().map(|expr| self.format_expression(expr.as_ref()));
-                (prefix, prefix_width, subtype, subtype_width, default)
-            })
-            .collect();
-
-        let max_prefix = parts.iter().map(|p| p.1).max().unwrap_or(0);
-        let has_any_default = parts.iter().any(|p| p.4.is_some());
-        let max_subtype =
-            if has_any_default { parts.iter().map(|p| p.3).max().unwrap_or(0) } else { 0 };
-
-        parts
-            .into_iter()
-            .map(|(prefix, pw, subtype, sw, default)| {
-                let pad1 = " ".repeat(max_prefix - pw);
-                let mut d = prefix
-                    .append(self.arena.text(pad1))
-                    .append(self.space())
-                    .append(self.punct(":"))
-                    .append(self.space())
-                    .append(subtype);
-                if let Some(default_expr) = default {
-                    let pad2 = " ".repeat(max_subtype - sw);
-                    d = d
-                        .append(self.arena.text(pad2))
-                        .append(self.space())
-                        .append(self.punct(":="))
-                        .append(self.space())
-                        .append(default_expr);
-                }
-                d.append(self.punct(";"))
+        rows.into_iter()
+            .map(|(pw, prefix, sw, subtype, default)| {
+                let default = self.opt(default, |d| self.pad(sw, max_subtype).append(d));
+                prefix
+                    .append(self.pad(pw, max_prefix))
+                    .append(self.punct(" : "))
+                    .append(subtype)
+                    .append(default)
+                    .append(self.punct(";"))
             })
             .collect()
     }
 
-    /// Build the prefix part of an object declaration: `<class> <idents>`.
-    fn format_obj_decl_prefix(&self, obj: &ObjectDeclaration) -> Doc<'a> {
-        let class_kw = self.object_class_kw(obj.class);
-        let idents_doc = self.intersperse(
-            obj.idents.iter().map(|id| self.ident(&id.tree.item.name_utf8())),
-            self.arena.text(", "),
-        );
-        class_kw.append(self.space()).append(idents_doc)
+    /// ` := <expr>` for a default value.  Comments after `:=` or in front of
+    /// the expression push the expression onto its own (indented) line.
+    pub fn format_default(&self, expr: &WithTokenSpan<vhdl_lang::ast::Expression>) -> Doc<'a> {
+        self.punct(" :=")
+            .append(self.after_operator(self.prev_token(expr.get_start_token()), expr))
     }
 
     // -------------------------------------------------------------------------
@@ -162,38 +152,25 @@ impl<'a> Formatter<'a> {
     // -------------------------------------------------------------------------
 
     fn format_file_declaration(&self, file: &FileDeclaration) -> Doc<'a> {
-        let idents_doc = self.intersperse(
-            file.idents.iter().map(|id| self.ident(&id.tree.item.name_utf8())),
-            self.arena.text(", "),
-        );
-        let subtype_doc = self.format_subtype_indication(&file.subtype_indication);
-
-        let open_info_doc = if let Some((_tok, open_expr)) = &file.open_info {
+        let open_info = self.opt(file.open_info.as_ref(), |(_, expr)| {
             self.space()
                 .append(self.kw("open"))
                 .append(self.space())
-                .append(self.format_expression(open_expr.as_ref()))
-        } else {
-            self.nil()
-        };
-
-        let file_name_doc = if let Some((_tok, name_expr)) = &file.file_name {
+                .append(self.format_expression(expr.as_ref()))
+        });
+        let file_name = self.opt(file.file_name.as_ref(), |(_, expr)| {
             self.space()
                 .append(self.kw("is"))
                 .append(self.space())
-                .append(self.format_expression(name_expr.as_ref()))
-        } else {
-            self.nil()
-        };
-
+                .append(self.format_expression(expr.as_ref()))
+        });
         self.kw("file")
             .append(self.space())
-            .append(idents_doc)
-            .append(self.punct(":"))
-            .append(self.space())
-            .append(subtype_doc)
-            .append(open_info_doc)
-            .append(file_name_doc)
+            .append(self.ident_list(file.idents.iter().map(|id| id.tree.item.name_utf8())))
+            .append(self.punct(": "))
+            .append(self.format_subtype_indication(&file.subtype_indication))
+            .append(open_info)
+            .append(file_name)
             .append(self.punct(";"))
     }
 
@@ -202,218 +179,176 @@ impl<'a> Formatter<'a> {
     // -------------------------------------------------------------------------
 
     pub fn format_type_declaration(&self, decl: &TypeDeclaration) -> Doc<'a> {
-        let name = self.ident(&decl.ident.tree.item.name_utf8());
-        match &decl.def {
+        let name_str = decl.ident.tree.item.name_utf8();
+        let name = self.ident(&name_str);
+        let end = || self.rfind_kind(decl.get_end_token(), "end", 5);
+        let (keyword, def) = match &decl.def {
             TypeDefinition::Incomplete(_) => {
-                self.kw("type").append(self.space()).append(name).append(self.punct(";"))
+                return self.kw("type").append(self.space()).append(name).append(self.punct(";"));
             }
-            TypeDefinition::Subtype(subtype) => self
-                .kw("subtype")
-                .append(self.space())
-                .append(name)
-                .append(self.space())
-                .append(self.kw("is"))
-                .append(self.space())
-                .append(self.format_subtype_indication(subtype))
-                .append(self.punct(";")),
-            def => {
-                let def_doc = self.format_type_definition(def, &decl.ident.tree.item.name_utf8());
-                self.kw("type")
-                    .append(self.space())
-                    .append(name)
-                    .append(self.space())
-                    .append(self.kw("is"))
-                    .append(self.space())
-                    .append(def_doc)
-                    .append(self.punct(";"))
+            TypeDefinition::Subtype(subtype) => {
+                ("subtype", self.format_subtype_indication(subtype))
             }
-        }
-    }
-
-    fn format_type_definition(&self, def: &TypeDefinition, type_name: &str) -> Doc<'a> {
-        match def {
-            TypeDefinition::Enumeration(literals) => {
-                let lits: Vec<Doc<'a>> = literals
-                    .iter()
-                    .map(|l| self.format_enumeration_literal(&l.tree.item))
-                    .collect();
-                self.punct("(")
-                    .append(self.intersperse(lits, self.arena.text(", ")))
-                    .append(self.punct(")"))
-            }
+            TypeDefinition::Enumeration(_) => ("type", self.format_enumeration(decl)),
             TypeDefinition::Numeric(range) => {
-                self.kw("range").append(self.space()).append(self.format_range(range))
+                ("type", self.kw("range").append(self.space()).append(self.format_range(range)))
             }
-            TypeDefinition::Physical(phys) => self.format_physical_type(phys),
-            TypeDefinition::Array(indices, _of_tok, subtype) => {
-                self.format_array_type(indices, subtype)
+            TypeDefinition::Physical(phys) => {
+                ("type", self.format_physical_type(phys, &name_str, end()))
             }
-            TypeDefinition::Record(elements) => self.format_record_type(elements, type_name),
-            TypeDefinition::Access(subtype) => self
-                .kw("access")
-                .append(self.space())
-                .append(self.format_subtype_indication(subtype)),
-            TypeDefinition::File(name) => self
-                .kw("file")
-                .append(self.space())
-                .append(self.kw("of"))
-                .append(self.space())
-                .append(self.format_name(&name.item)),
+            TypeDefinition::Array(indices, _, subtype) => {
+                ("type", self.format_array_type(indices, subtype))
+            }
+            TypeDefinition::Record(elements) => {
+                let record_token = self.find_kind(decl.ident.tree.token, "record", 2);
+                ("type", self.format_record_type(elements, &name_str, record_token, end()))
+            }
+            TypeDefinition::Access(subtype) => (
+                "type",
+                self.kw("access")
+                    .append(self.space())
+                    .append(self.format_subtype_indication(subtype)),
+            ),
+            TypeDefinition::File(name) => (
+                "type",
+                self.kws(&["file", "of"])
+                    .append(self.space())
+                    .append(self.format_name(&name.item)),
+            ),
             TypeDefinition::Protected(prot) => {
-                self.format_protected_type_declaration(prot, type_name)
+                ("type", self.format_protected_type_declaration(prot, &name_str, end()))
             }
-            TypeDefinition::ProtectedBody(body) => self.format_protected_type_body(body, type_name),
-            TypeDefinition::Subtype(subtype) => self.format_subtype_indication(subtype),
-            TypeDefinition::Incomplete(_) => self.nil(), // handled above
-        }
+            TypeDefinition::ProtectedBody(body) => {
+                ("type", self.format_protected_type_body(body, &name_str, end()))
+            }
+        };
+        self.kw(keyword)
+            .append(self.space())
+            .append(name)
+            .append(self.space())
+            .append(self.kw("is"))
+            .append(self.after_token(decl.ident.tree.token + 1, def))
+            .append(self.punct(";"))
     }
 
-    fn format_physical_type(&self, phys: &PhysicalTypeDeclaration) -> Doc<'a> {
-        let range_doc = self.format_range(&phys.range);
-        let primary = self.ident(&phys.primary_unit.tree.item.name_utf8());
-
-        let secondary: Vec<Doc<'a>> = phys
-            .secondary_units
+    fn format_enumeration(&self, decl: &TypeDeclaration) -> Doc<'a> {
+        let TypeDefinition::Enumeration(literals) = &decl.def else {
+            return self.nil();
+        };
+        let items: Vec<ListItem<'a>> = literals
             .iter()
-            .map(|(ident, literal)| {
-                let name = self.ident(&ident.tree.item.name_utf8());
-                let lit = self.format_physical_literal(literal);
-                name.append(self.space())
-                    .append(self.punct("="))
-                    .append(self.space())
-                    .append(lit)
-                    .append(self.punct(";"))
+            .map(|l| ListItem {
+                doc: match &l.tree.item {
+                    EnumerationLiteral::Identifier(sym) => self.ident(&sym.name_utf8()),
+                    EnumerationLiteral::Character(c) => self.text(format!("'{}'", *c as char)),
+                },
+                start: l.tree.token,
+                end: l.tree.token,
             })
             .collect();
+        let seps: Vec<TokenId> = literals.iter().map(|l| l.tree.token + 1).collect();
+        let delims = self
+            .find_kind(decl.ident.tree.token, "(", 2)
+            .zip(literals.last().map(|l| l.tree.token + 1))
+            .map(|(open, close)| Delims { open, close });
+        self.separated_list(items, &seps, ",", delims, ListLayout::Fit)
+    }
 
-        let units_body = if secondary.is_empty() {
-            self.nest(self.hardline().append(primary.append(self.punct(";"))))
-        } else {
-            let sec_doc = self.join_hardline(secondary);
-            self.nest(
-                self.hardline()
-                    .append(primary.append(self.punct(";")))
-                    .append(self.hardline())
-                    .append(sec_doc),
-            )
-        };
+    fn format_physical_type(
+        &self,
+        phys: &PhysicalTypeDeclaration,
+        type_name: &str,
+        end: Option<TokenId>,
+    ) -> Doc<'a> {
+        let primary = self
+            .ident(&phys.primary_unit.tree.item.name_utf8())
+            .append(self.punct(";"))
+            .append(self.trailing_comment(phys.primary_unit.tree.token + 1));
+        let secondary = phys.secondary_units.iter().map(|(ident, literal)| {
+            self.leading_comments(ident.tree.token)
+                .append(self.ident(&ident.tree.item.name_utf8()))
+                .append(self.punct(" = "))
+                .append(self.format_physical_literal(literal.get_start_token(), &literal.item))
+                .append(self.punct(";"))
+                .append(self.trailing_comment(literal.get_end_token() + 1))
+        });
+        let units = std::iter::once(primary).chain(secondary);
 
         self.kw("range")
             .append(self.space())
-            .append(range_doc)
-            .append(self.hardline())
-            .append(self.nest(self.kw("units").append(units_body)))
-            .append(self.hardline())
-            .append(self.kw("end"))
+            .append(self.format_range(&phys.range))
+            .append(self.break_kw("units", Some(phys.units_token)))
+            .append(self.nest(self.hardline().append(self.join_hardline(units))))
+            .append(self.break_kw("end", end))
             .append(self.space())
             .append(self.kw("units"))
-    }
-
-    fn format_physical_literal(
-        &self,
-        literal: &WithTokenSpan<vhdl_lang::ast::PhysicalLiteral>,
-    ) -> Doc<'a> {
-        use vhdl_lang::ast::AbstractLiteral;
-        let value_doc = match &literal.item.value {
-            AbstractLiteral::Integer(i) => self.arena.text(i.to_string()),
-            AbstractLiteral::Real(r) => self.arena.text(r.to_string()),
-        };
-        // unit is WithRef<Ident> = WithRef<WithToken<Symbol>>; inner symbol via .item.item
-        let unit = self.ident(&literal.item.unit.item.item.name_utf8());
-        value_doc.append(self.space()).append(unit)
-    }
-
-    fn format_enumeration_literal(&self, lit: &EnumerationLiteral) -> Doc<'a> {
-        match lit {
-            EnumerationLiteral::Identifier(sym) => self.ident(&sym.name_utf8()),
-            EnumerationLiteral::Character(c) => self.arena.text(format!("'{}'", *c as char)),
-        }
+            .append(self.space())
+            .append(self.ident(type_name))
     }
 
     fn format_array_type(&self, indices: &[ArrayIndex], subtype: &SubtypeIndication) -> Doc<'a> {
-        let index_docs: Vec<Doc<'a>> = indices
-            .iter()
-            .map(|idx| match idx {
-                ArrayIndex::IndexSubtypeDefintion(name) => self
-                    .format_name(&name.item)
-                    .append(self.space())
-                    .append(self.kw("range"))
-                    .append(self.space())
-                    .append(self.punct("<>")),
-                ArrayIndex::Discrete(range) => self.format_discrete_range(&range.item),
-            })
-            .collect();
-
-        let indices_doc = self.intersperse(index_docs, self.arena.text(", "));
-        let subtype_doc = self.format_subtype_indication(subtype);
-
+        let index_docs = indices.iter().map(|idx| match idx {
+            ArrayIndex::IndexSubtypeDefintion(name) => self
+                .format_name(&name.item)
+                .append(self.space())
+                .append(self.kw("range"))
+                .append(self.punct(" <>")),
+            ArrayIndex::Discrete(range) => self.format_discrete_range(&range.item),
+        });
         self.kw("array")
             .append(self.space())
-            .append(self.punct("("))
-            .append(indices_doc)
-            .append(self.punct(")"))
-            .append(self.space())
-            .append(self.kw("of"))
-            .append(self.space())
-            .append(subtype_doc)
+            .append(self.parens(self.intersperse(index_docs, self.text(", "))))
+            .append(
+                self.nest(
+                    self.line()
+                        .append(self.kw("of"))
+                        .append(self.space())
+                        .append(self.format_subtype_indication(subtype)),
+                ),
+            )
+            .group()
     }
 
-    fn format_record_type(&self, elements: &[ElementDeclaration], type_name: &str) -> Doc<'a> {
-        let elems: Vec<Doc<'a>> = if elements.len() > 1 {
-            self.format_aligned_record_elements(elements)
-        } else {
-            elements.iter().map(|e| self.format_element_declaration(e)).collect()
-        };
-        let body = self.join_hardline(elems);
+    fn format_record_type(
+        &self,
+        elements: &[ElementDeclaration],
+        type_name: &str,
+        record_token: Option<TokenId>,
+        end: Option<TokenId>,
+    ) -> Doc<'a> {
+        let body = self.format_item_list(
+            elements,
+            |e| (e.get_start_token(), e.get_end_token()),
+            |_| Some(()),
+            super::Formatter::format_element_declarations,
+        );
+        let body = if elements.is_empty() { self.nil() } else { self.indented(body) };
         self.kw("record")
-            .append(self.nest(self.hardline().append(body)))
-            .append(self.hardline())
-            .append(self.kw("end"))
+            .append(self.opt(record_token, |t| self.trailing_comment(t)))
+            .append(body)
+            .append(self.break_kw("end", end))
             .append(self.space())
             .append(self.kw("record"))
             .append(self.space())
             .append(self.ident(type_name))
     }
 
-    fn format_element_declaration(&self, elem: &ElementDeclaration) -> Doc<'a> {
-        let idents_doc = self.intersperse(
-            elem.idents.iter().map(|id| self.ident(&id.tree.item.name_utf8())),
-            self.arena.text(", "),
-        );
-        idents_doc
-            .append(self.space())
-            .append(self.punct(":"))
-            .append(self.space())
-            .append(self.format_subtype_indication(&elem.subtype))
-            .append(self.punct(";"))
-    }
-
-    fn format_aligned_record_elements(&self, elements: &[ElementDeclaration]) -> Vec<Doc<'a>> {
-        let parts: Vec<_> = elements
+    /// Record elements with aligned `:` (a single element is a group of one).
+    fn format_element_declarations(&self, elements: &[ElementDeclaration]) -> Vec<Doc<'a>> {
+        let rows: Vec<_> = elements
             .iter()
-            .map(|elem| {
-                let idents_doc = self.intersperse(
-                    elem.idents.iter().map(|id| self.ident(&id.tree.item.name_utf8())),
-                    self.arena.text(", "),
-                );
-                let idents_width = self.doc_width(&idents_doc);
-                let subtype_doc = self.format_subtype_indication(&elem.subtype);
-                (idents_doc, idents_width, subtype_doc)
+            .map(|e| {
+                let idents = self.ident_list(e.idents.iter().map(|id| id.tree.item.name_utf8()));
+                (self.doc_width(&idents), idents, self.format_subtype_indication(&e.subtype))
             })
             .collect();
-
-        let max_idents = parts.iter().map(|p| p.1).max().unwrap_or(0);
-
-        parts
-            .into_iter()
-            .map(|(idents_doc, iw, subtype_doc)| {
-                let pad = " ".repeat(max_idents - iw);
-                idents_doc
-                    .append(self.arena.text(pad))
-                    .append(self.space())
-                    .append(self.punct(":"))
-                    .append(self.space())
-                    .append(subtype_doc)
+        let max = rows.iter().map(|r| r.0).max().unwrap_or(0);
+        rows.into_iter()
+            .map(|(w, idents, subtype)| {
+                idents
+                    .append(self.pad(w, max))
+                    .append(self.punct(" : "))
+                    .append(subtype)
                     .append(self.punct(";"))
             })
             .collect()
@@ -423,51 +358,49 @@ impl<'a> Formatter<'a> {
         &self,
         prot: &ProtectedTypeDeclaration,
         type_name: &str,
+        end: Option<TokenId>,
     ) -> Doc<'a> {
-        let items: Vec<Doc<'a>> = prot
-            .items
-            .iter()
-            .map(|item| match item {
+        let body = self.format_item_list(
+            &prot.items,
+            |item| match item {
                 ProtectedTypeDeclarativeItem::Subprogram(sub) => {
-                    self.format_subprogram_declaration(sub)
+                    (sub.get_start_token(), sub.get_end_token())
                 }
-            })
-            .collect();
-
-        let body = if items.is_empty() {
-            self.nil()
-        } else {
-            self.nest(self.hardline().append(self.join_hardline(items)))
-        };
-
+            },
+            |_| None::<()>,
+            |f, run| {
+                run.iter()
+                    .map(|item| match item {
+                        ProtectedTypeDeclarativeItem::Subprogram(sub) => {
+                            f.format_subprogram_declaration(sub)
+                        }
+                    })
+                    .collect()
+            },
+        );
+        let body = if prot.items.is_empty() { self.nil() } else { self.indented(body) };
         self.kw("protected")
             .append(body)
-            .append(self.hardline())
-            .append(self.kw("end"))
+            .append(self.break_kw("end", end))
             .append(self.space())
             .append(self.kw("protected"))
             .append(self.space())
             .append(self.ident(type_name))
     }
 
-    fn format_protected_type_body(&self, body: &ProtectedTypeBody, type_name: &str) -> Doc<'a> {
-        let decls = self.format_declarations(&body.decl);
-        let decls_doc = if body.decl.is_empty() {
-            self.nil()
-        } else {
-            self.nest(self.hardline().append(decls))
-        };
-
-        self.kw("protected")
+    fn format_protected_type_body(
+        &self,
+        body: &ProtectedTypeBody,
+        type_name: &str,
+        end: Option<TokenId>,
+    ) -> Doc<'a> {
+        self.kws(&["protected", "body"])
+            .append(
+                self.block_sections(self.declarations_section(&body.decl).into_iter().collect()),
+            )
+            .append(self.break_kw("end", end))
             .append(self.space())
-            .append(self.kw("body"))
-            .append(decls_doc)
-            .append(self.hardline())
-            .append(self.kw("end"))
-            .append(self.space())
-            .append(self.kw("protected"))
-            .append(self.space())
-            .append(self.kw("body"))
+            .append(self.kws(&["protected", "body"]))
             .append(self.space())
             .append(self.ident(type_name))
     }
@@ -476,125 +409,63 @@ impl<'a> Formatter<'a> {
     // Component declarations
     // -------------------------------------------------------------------------
 
-    pub fn format_component_declaration(&self, comp: &ComponentDeclaration) -> Doc<'a> {
-        let name = self.ident(&comp.ident.tree.item.name_utf8());
-
-        let generics_doc = if let Some(generics) = &comp.generic_list {
-            self.nest(
-                self.hardline()
-                    .append(self.kw("generic"))
-                    .append(self.space())
-                    .append(self.format_interface_list_semi(generics)),
-            )
-        } else {
-            self.nil()
-        };
-
-        let ports_doc = if let Some(ports) = &comp.port_list {
-            self.nest(
-                self.hardline()
-                    .append(self.kw("port"))
-                    .append(self.space())
-                    .append(self.format_interface_list_semi(ports)),
-            )
-        } else {
-            self.nil()
-        };
-
+    fn format_component_declaration(&self, comp: &ComponentDeclaration) -> Doc<'a> {
+        let name = || self.ident(&comp.ident.tree.item.name_utf8());
+        let mut sections = Vec::new();
+        sections.extend(comp.generic_list.as_ref().map(|g| self.interface_clause("generic", g)));
+        sections.extend(comp.port_list.as_ref().map(|p| self.interface_clause("port", p)));
         self.kw("component")
             .append(self.space())
-            .append(name.clone())
+            .append(name())
             .append(self.space())
             .append(self.kw("is"))
-            .append(generics_doc)
-            .append(ports_doc)
-            .append(self.hardline())
-            .append(self.kw_tok("end", comp.end_token))
-            .append(self.space())
-            .append(self.kw("component"))
-            .append(self.space())
-            .append(name)
-            .append(self.punct(";"))
+            .append(self.opt(comp.is_token, |t| self.trailing_comment(t)))
+            .append(self.block_sections(sections))
+            .append(self.end_clause(Some(comp.end_token), &["component"], Some(name())))
     }
 
     // -------------------------------------------------------------------------
     // Attribute declarations and specifications
     // -------------------------------------------------------------------------
 
-    fn format_attribute(&self, attr: &Attribute) -> Doc<'a> {
-        match attr {
-            Attribute::Declaration(decl) => self.format_attribute_declaration(decl),
-            Attribute::Specification(spec) => self.format_attribute_specification(spec),
-        }
-    }
-
     fn format_attribute_declaration(&self, decl: &AttributeDeclaration) -> Doc<'a> {
         self.kw("attribute")
             .append(self.space())
             .append(self.ident(&decl.ident.tree.item.name_utf8()))
-            .append(self.punct(":"))
-            .append(self.space())
+            .append(self.punct(": "))
             .append(self.format_name(&decl.type_mark.item))
             .append(self.punct(";"))
     }
 
-    fn format_attribute_specification(&self, spec: &AttributeSpecification) -> Doc<'a> {
-        // spec.ident is WithRef<Ident> = WithRef<WithToken<Symbol>>
-        let attr_name = self.ident(&spec.ident.item.item.name_utf8());
-        let entity_name_doc = match &spec.entity_name {
-            EntityName::Name(name) => {
-                // name.designator is WithToken<WithRef<Designator>>; inner Designator via .item.item
-                let d = self.designator(&name.designator.item.item);
-                if let Some(sig) = &name.signature {
-                    d.append(self.format_signature(sig))
-                } else {
-                    d
-                }
-            }
+    /// `attribute a of <names> : class is value;`, where `names` are the
+    /// entity names of all specifications in `group`.
+    fn format_attribute_specification(
+        &self,
+        spec: &AttributeSpecification,
+        group: &[&AttributeSpecification],
+    ) -> Doc<'a> {
+        let names = group.iter().map(|s| match &s.entity_name {
+            EntityName::Name(name) => self
+                .designator(&name.designator.item.item)
+                .append(self.opt(name.signature.as_ref(), |sig| self.format_signature(sig))),
             EntityName::All => self.kw("all"),
             EntityName::Others => self.kw("others"),
-        };
-        let entity_class_doc = self.format_entity_class(&spec.entity_class);
-        let expr_doc = self.format_expression(spec.expr.as_ref());
-
+        });
+        let entity_name = self.intersperse(names, self.text(", "));
         self.kw("attribute")
             .append(self.space())
-            .append(attr_name)
+            .append(self.ident(&spec.ident.item.item.name_utf8()))
             .append(self.space())
             .append(self.kw("of"))
             .append(self.space())
-            .append(entity_name_doc)
-            .append(self.punct(":"))
-            .append(self.space())
-            .append(entity_class_doc)
+            .append(entity_name)
+            .append(self.punct(": "))
+            .append(self.kw(entity_class_str(spec.entity_class)))
             .append(self.space())
             .append(self.kw("is"))
             .append(self.space())
-            .append(expr_doc)
+            .append(self.format_expression(spec.expr.as_ref()))
             .append(self.punct(";"))
-    }
-
-    fn format_entity_class(&self, class: &vhdl_lang::ast::EntityClass) -> Doc<'a> {
-        use vhdl_lang::ast::EntityClass;
-        let s = match class {
-            EntityClass::Entity => "entity",
-            EntityClass::Architecture => "architecture",
-            EntityClass::Configuration => "configuration",
-            EntityClass::Procedure => "procedure",
-            EntityClass::Function => "function",
-            EntityClass::Package => "package",
-            EntityClass::Type => "type",
-            EntityClass::Subtype => "subtype",
-            EntityClass::Constant => "constant",
-            EntityClass::Signal => "signal",
-            EntityClass::Variable => "variable",
-            EntityClass::Component => "component",
-            EntityClass::Label => "label",
-            EntityClass::Literal => "literal",
-            EntityClass::Units => "units",
-            EntityClass::File => "file",
-        };
-        self.kw(s)
     }
 
     // -------------------------------------------------------------------------
@@ -602,37 +473,26 @@ impl<'a> Formatter<'a> {
     // -------------------------------------------------------------------------
 
     fn format_alias_declaration(&self, alias: &AliasDeclaration) -> Doc<'a> {
-        // designator is WithDecl<WithToken<Designator>>; inner Designator via .tree.item
-        let name = self.designator(&alias.designator.tree.item);
-        let subtype_doc = if let Some(subtype) = &alias.subtype_indication {
-            self.punct(":")
-                .append(self.space())
-                .append(self.format_subtype_indication(subtype))
-                .append(self.space())
-        } else {
-            self.space()
-        };
-        let target = self.format_name(&alias.name.item);
-        let sig_doc = if let Some(sig) = &alias.signature {
-            self.format_signature(sig)
-        } else {
-            self.nil()
-        };
+        let subtype = self.opt(alias.subtype_indication.as_ref(), |s| {
+            self.punct(" : ").append(self.format_subtype_indication(s))
+        });
         self.kw("alias")
             .append(self.space())
-            .append(name)
-            .append(subtype_doc)
+            .append(self.designator(&alias.designator.tree.item))
+            .append(subtype)
+            .append(self.space())
             .append(self.kw("is"))
             .append(self.space())
-            .append(target)
-            .append(sig_doc)
+            .append(self.format_name(&alias.name.item))
+            .append(self.opt(alias.signature.as_ref(), |sig| self.format_signature(sig)))
             .append(self.punct(";"))
     }
 
     // -------------------------------------------------------------------------
-    // Use / library / context-reference clauses
+    // Use / library clauses
     // -------------------------------------------------------------------------
 
+    #[must_use]
     pub fn format_use_clause(&self, clause: &UseClause) -> Doc<'a> {
         self.kw("use")
             .append(self.space())
@@ -640,186 +500,145 @@ impl<'a> Formatter<'a> {
             .append(self.punct(";"))
     }
 
+    #[must_use]
     pub fn format_library_clause(&self, clause: &LibraryClause) -> Doc<'a> {
-        // name_list is Vec<WithRef<Ident>> = Vec<WithRef<WithToken<Symbol>>>
-        // WithRef<T>.item gives T; WithToken<Symbol>.item gives Symbol
-        let names = self.intersperse(
-            clause.name_list.iter().map(|id| self.ident(&id.item.item.name_utf8())),
-            self.arena.text(", "),
-        );
-        self.kw("library").append(self.space()).append(names).append(self.punct(";"))
-    }
-
-    // -------------------------------------------------------------------------
-    // Package instantiation (as a declaration)
-    // -------------------------------------------------------------------------
-
-    pub fn format_package_instantiation(&self, pkg: &PackageInstantiation) -> Doc<'a> {
-        let name = self.ident(&pkg.ident.tree.item.name_utf8());
-        let pkg_name = self.format_name(&pkg.package_name.item);
-        let generic_map_doc = if let Some(gm) = &pkg.generic_map {
-            self.space().append(self.format_named_map_aspect("generic", gm))
-        } else {
-            self.nil()
-        };
-        self.kw("package")
+        self.kw("library")
             .append(self.space())
-            .append(name)
-            .append(self.space())
-            .append(self.kw("is"))
-            .append(self.space())
-            .append(self.kw("new"))
-            .append(self.space())
-            .append(pkg_name)
-            .append(generic_map_doc)
+            .append(self.ident_list(clause.name_list.iter().map(|id| id.item.item.name_utf8())))
             .append(self.punct(";"))
     }
 
     // -------------------------------------------------------------------------
-    // Configuration specification (for … use …)
+    // Package instantiation
     // -------------------------------------------------------------------------
 
-    fn format_configuration_specification(
-        &self,
-        config: &vhdl_lang::ast::ConfigurationSpecification,
-    ) -> Doc<'a> {
-        let spec = self.format_component_specification(&config.spec);
-        let binding = self.format_binding_indication(&config.bind_ind);
-        let end_for = if let Some(end_tok) = config.end_token {
-            self.hardline()
-                .append(self.kw_tok("end", end_tok))
-                .append(self.space())
-                .append(self.kw("for"))
-                .append(self.punct(";"))
-        } else {
-            self.nil()
-        };
+    pub fn format_package_instantiation(&self, pkg: &PackageInstantiation) -> Doc<'a> {
+        self.kw("package")
+            .append(self.space())
+            .append(self.ident(&pkg.ident.tree.item.name_utf8()))
+            .append(self.space())
+            .append(self.kws(&["is", "new"]))
+            .append(self.space())
+            .append(self.format_name(&pkg.package_name.item))
+            .append(self.opt(pkg.generic_map.as_ref(), |gm| {
+                self.space().append(self.format_named_map_aspect("generic", gm))
+            }))
+            .append(self.punct(";"))
+    }
 
-        let vunit_docs = if config.vunit_bind_inds.is_empty() {
-            self.nil()
-        } else {
-            let vunits: Vec<Doc<'a>> = config
-                .vunit_bind_inds
-                .iter()
-                .map(|v| self.format_vunit_binding_indication(v))
-                .collect();
-            self.hardline().append(self.join_hardline(vunits))
-        };
+    // -------------------------------------------------------------------------
+    // Configuration specification (`for … use …`)
+    // -------------------------------------------------------------------------
 
+    fn format_configuration_specification(&self, config: &ConfigurationSpecification) -> Doc<'a> {
+        let mut body = vec![self.format_binding_indication(&config.bind_ind)];
+        body.extend(config.vunit_bind_inds.iter().map(|v| self.format_vunit_binding_indication(v)));
+        let end_for = self.opt(config.end_token, |end| self.end_clause(Some(end), &["for"], None));
         self.kw("for")
             .append(self.space())
-            .append(spec)
-            .append(self.hardline())
-            .append(self.nest(binding))
-            .append(vunit_docs)
+            .append(self.format_component_specification(&config.spec))
+            .append(self.indented(self.join_hardline(body)))
             .append(end_for)
     }
 
-    pub fn format_component_specification(
-        &self,
-        spec: &vhdl_lang::ast::ComponentSpecification,
-    ) -> Doc<'a> {
-        use vhdl_lang::ast::InstantiationList;
-        let list_doc = match &spec.instantiation_list {
-            InstantiationList::Labels(labels) => self.intersperse(
-                labels.iter().map(|l| self.ident(&l.item.name_utf8())),
-                self.arena.text(", "),
-            ),
+    pub fn format_component_specification(&self, spec: &ComponentSpecification) -> Doc<'a> {
+        let list = match &spec.instantiation_list {
+            InstantiationList::Labels(labels) => {
+                self.ident_list(labels.iter().map(|l| l.item.name_utf8()))
+            }
             InstantiationList::Others => self.kw("others"),
             InstantiationList::All => self.kw("all"),
         };
-        let comp_name = self.format_name(&spec.component_name.item);
-        list_doc.append(self.punct(":")).append(self.space()).append(comp_name)
+        list.append(self.punct(": "))
+            .append(self.format_name(&spec.component_name.item))
     }
 
-    pub fn format_binding_indication(&self, bind: &vhdl_lang::ast::BindingIndication) -> Doc<'a> {
-        use vhdl_lang::ast::EntityAspect;
-        let entity_aspect_doc = if let Some(aspect) = &bind.entity_aspect {
+    pub fn format_binding_indication(&self, bind: &BindingIndication) -> Doc<'a> {
+        let aspect = self.opt(bind.entity_aspect.as_ref(), |aspect| {
             let aspect_doc = match aspect {
-                EntityAspect::Entity(name, arch) => {
-                    let name_doc = self.format_name(&name.item);
-                    let arch_doc = if let Some(a) = arch {
-                        self.punct("(")
-                            .append(self.ident(&a.item.name_utf8()))
-                            .append(self.punct(")"))
-                    } else {
-                        self.nil()
-                    };
-                    self.kw("entity").append(self.space()).append(name_doc).append(arch_doc)
-                }
+                EntityAspect::Entity(name, arch) => self
+                    .kw("entity")
+                    .append(self.space())
+                    .append(self.format_name(&name.item))
+                    .append(
+                        self.opt(arch.as_ref(), |a| self.parens(self.ident(&a.item.name_utf8()))),
+                    ),
                 EntityAspect::Configuration(name) => self
                     .kw("configuration")
                     .append(self.space())
                     .append(self.format_name(&name.item)),
                 EntityAspect::Open => self.kw("open"),
             };
-            self.kw("use").append(self.space()).append(aspect_doc).append(self.punct(";"))
-        } else {
+            self.kw("use").append(self.space()).append(aspect_doc)
+        });
+        let maps: Vec<Doc<'a>> = [("generic", &bind.generic_map), ("port", &bind.port_map)]
+            .into_iter()
+            .filter_map(|(kw, map)| map.as_ref().map(|m| self.format_named_map_aspect(kw, m)))
+            .collect();
+        // The `;` ends the whole binding indication.
+        let has_aspect = bind.entity_aspect.is_some();
+        let maps = if maps.is_empty() {
             self.nil()
-        };
-
-        let generic_map_doc = if let Some(gm) = &bind.generic_map {
-            self.hardline()
-                .append(self.format_named_map_aspect("generic", gm))
-                .append(self.punct(";"))
+        } else if has_aspect {
+            self.indented(self.join_hardline(maps))
         } else {
-            self.nil()
+            self.join_hardline(maps)
         };
-
-        let port_map_doc = if let Some(pm) = &bind.port_map {
-            self.hardline()
-                .append(self.format_named_map_aspect("port", pm))
-                .append(self.punct(";"))
-        } else {
-            self.nil()
-        };
-
-        entity_aspect_doc.append(generic_map_doc).append(port_map_doc)
+        aspect.append(maps).append(self.punct(";"))
     }
 
-    fn format_vunit_binding_indication(
-        &self,
-        vunit: &vhdl_lang::ast::VUnitBindingIndication,
-    ) -> Doc<'a> {
-        let names = self.format_name_list(&vunit.vunit_list);
-        self.kw("use")
+    #[must_use]
+    pub fn format_vunit_binding_indication(&self, vunit: &VUnitBindingIndication) -> Doc<'a> {
+        self.kws(&["use", "vunit"])
             .append(self.space())
-            .append(self.kw("vunit"))
-            .append(self.space())
-            .append(names)
+            .append(self.format_name_list(&vunit.vunit_list))
             .append(self.punct(";"))
     }
 
     // -------------------------------------------------------------------------
-    // View (mode view) declarations
+    // Mode view declarations
     // -------------------------------------------------------------------------
 
     fn format_view_declaration(&self, view: &ModeViewDeclaration) -> Doc<'a> {
-        let name = self.ident(&view.ident.tree.item.name_utf8());
-        let subtype_doc = self.format_subtype_indication(&view.typ);
-        let elems: Vec<Doc<'a>> =
-            view.elements.iter().map(|e| self.format_mode_view_element(e)).collect();
-        let body = if elems.is_empty() {
+        let name = || self.ident(&view.ident.tree.item.name_utf8());
+        let elements = view.elements.iter().map(|e| self.format_mode_view_element(e));
+        let body = if view.elements.is_empty() {
             self.nil()
         } else {
-            self.nest(self.hardline().append(self.join_hardline(elems)))
+            self.indented(self.join_hardline(elements))
         };
         self.kw("view")
             .append(self.space())
-            .append(name.clone())
+            .append(name())
             .append(self.space())
             .append(self.kw("of"))
             .append(self.space())
-            .append(subtype_doc)
+            .append(self.format_subtype_indication(&view.typ))
             .append(self.space())
             .append(self.kw("is"))
+            .append(self.trailing_comment(view.is_token))
             .append(body)
-            .append(self.hardline())
-            .append(self.kw_tok("end", view.end_token))
-            .append(self.space())
-            .append(self.kw("view"))
-            .append(self.space())
-            .append(name)
-            .append(self.punct(";"))
+            .append(self.end_clause(Some(view.end_token), &["view"], Some(name())))
+    }
+}
+
+const fn entity_class_str(class: EntityClass) -> &'static str {
+    match class {
+        EntityClass::Entity => "entity",
+        EntityClass::Architecture => "architecture",
+        EntityClass::Configuration => "configuration",
+        EntityClass::Procedure => "procedure",
+        EntityClass::Function => "function",
+        EntityClass::Package => "package",
+        EntityClass::Type => "type",
+        EntityClass::Subtype => "subtype",
+        EntityClass::Constant => "constant",
+        EntityClass::Signal => "signal",
+        EntityClass::Variable => "variable",
+        EntityClass::Component => "component",
+        EntityClass::Label => "label",
+        EntityClass::Literal => "literal",
+        EntityClass::Units => "units",
+        EntityClass::File => "file",
     }
 }

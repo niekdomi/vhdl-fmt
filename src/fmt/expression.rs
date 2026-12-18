@@ -1,167 +1,214 @@
-use pretty::DocAllocator;
 use vhdl_lang::ast::token_range::WithTokenSpan;
 use vhdl_lang::ast::{
-    AbstractLiteral, Allocator, AttributeName, Choice, DiscreteRange, ElementAssociation,
-    Expression, Literal, QualifiedExpression, Range, ResolutionIndication, SubtypeConstraint,
+    Allocator, Choice, Direction, DiscreteRange, ElementAssociation, Expression, Literal, Operator,
+    PhysicalLiteral, QualifiedExpression, Range, ResolutionIndication, SubtypeConstraint,
     SubtypeIndication,
 };
+use vhdl_lang::{HasTokenSpan, TokenId};
 
-use crate::fmt::{Doc, Formatter};
+use crate::fmt::{Delims, Doc, Formatter, ListItem, ListLayout};
 
 impl<'a> Formatter<'a> {
     // -------------------------------------------------------------------------
     // Expressions
     // -------------------------------------------------------------------------
 
+    /// An expression preceded by the leading comments of its first token
+    /// (for expressions after `:=` or `=>`).
+    pub fn format_expression_with_leading(&self, expr: &WithTokenSpan<Expression>) -> Doc<'a> {
+        self.leading_comments(expr.get_start_token())
+            .append(self.format_expression(expr.as_ref()))
+    }
+
+    /// ` <expr>` after an operator token such as `:=` or `=>`.  A comment
+    /// after the operator or in front of the expression puts the expression
+    /// on its own, indented line.
+    pub fn after_operator(&self, op: Option<TokenId>, expr: &WithTokenSpan<Expression>) -> Doc<'a> {
+        let op_comment = op.is_some_and(|t| self.has_trailing_comment(t));
+        if !op_comment && !self.has_leading_comments(expr.get_start_token()) {
+            return self.space().append(self.format_expression(expr.as_ref()));
+        }
+        let sep = self.opt(op, |t| self.trailing_comment(t));
+        self.nest(sep.append(self.hardline()).append(self.format_expression_with_leading(expr)))
+    }
+
+    /// ` <doc>` after the operator token `op` (`<=`, `:=`, ...), where `doc`
+    /// starts at the token after `op`.  Like [`Self::after_operator`], a
+    /// comment after the operator or in front of `doc` puts `doc` on its own,
+    /// indented line.
+    #[must_use]
+    pub fn after_token(&self, op: TokenId, doc: Doc<'a>) -> Doc<'a> {
+        let next = op + 1;
+        if !self.has_trailing_comment(op) && !self.has_leading_comments(next) {
+            return self.space().append(doc);
+        }
+        self.nest(
+            self.trailing_comment(op)
+                .append(self.hardline())
+                .append(self.leading_comments(next))
+                .append(doc),
+        )
+    }
+
+    #[must_use]
     pub fn format_expression(&self, expr: WithTokenSpan<&Expression>) -> Doc<'a> {
         match expr.item {
-            Expression::Binary(op, _lhs, _rhs) => {
-                // For chains of the same operator (e.g. a or b or c or d),
-                // flatten into a single group so they break uniformly:
-                // either all on one line, or one operand per line.
-                let op_str = op.item.item.to_string().to_lowercase();
-                let mut operands: Vec<Doc<'a>> = Vec::new();
-                self.collect_binary_chain(&op_str, expr, &mut operands);
-
-                let op_doc = self.arena.text(self.config.casing.keywords.apply(&op_str));
-                let first = operands.remove(0);
-                let mut doc = first;
-                for operand in operands {
-                    doc = doc
-                        .append(self.space())
-                        .append(op_doc.clone())
-                        .append(self.line())
-                        .append(operand);
-                }
-                doc.align().group()
+            Expression::Binary(op, _, _) => {
+                // A chain of the same operator (`a or b or c`) breaks
+                // uniformly: all on one line, or one operand per line.
+                let mut operands = Vec::new();
+                let mut op_tokens = Vec::new();
+                self.collect_binary_chain(op.item.item, expr, &mut operands, &mut op_tokens);
+                let op_doc = self.kw(&op.item.item.to_string().to_lowercase());
+                let mut operands = operands.into_iter();
+                let first = operands.next();
+                let first = first.map_or_else(|| self.nil(), |(doc, _)| doc);
+                // The operator ends its line.  A comment after the left
+                // operand or the operator goes after the operator; comments
+                // on lines of their own (in front of the operator or the
+                // right operand) go in front of the right operand.
+                operands
+                    .zip(op_tokens)
+                    .fold(first, |doc, ((operand, start), tok)| {
+                        let comments = self.take_trailing(tok - 1, tok);
+                        let after_op = if comments.is_empty() {
+                            self.line()
+                        } else {
+                            self.comments_doc(comments).append(self.hardline())
+                        };
+                        doc.append(self.space())
+                            .append(op_doc.clone())
+                            .append(after_op)
+                            .append(self.leading_comments(tok))
+                            .append(self.leading_comments(start))
+                            .append(operand)
+                    })
+                    .align()
+                    .group()
             }
             Expression::Unary(op, rhs) => {
-                use vhdl_lang::ast::Operator;
-                let op_str = op.item.item.to_string().to_lowercase();
-                let op_doc = self.ident(&op_str);
+                let op_doc = self.kw(&op.item.item.to_string().to_lowercase());
                 let rhs_doc = self.format_expression((**rhs).as_ref());
                 match op.item.item {
-                    // These bind tightly — no space after the operator.
+                    // These bind tightly: no space after the operator.
                     Operator::Minus | Operator::Plus | Operator::QueQue => op_doc.append(rhs_doc),
                     _ => op_doc.append(self.space()).append(rhs_doc),
                 }
             }
-            Expression::Aggregate(associations) => {
-                if associations.is_empty() {
-                    return self.punct("(").append(self.punct(")"));
-                }
-                let items: Vec<Doc<'a>> =
-                    associations.iter().map(|a| self.format_element_association(a)).collect();
-                let inner = self.intersperse(items, self.punct(",").append(self.line()));
-                self.punct("(")
-                    .append(self.nest(self.line_().append(inner)))
-                    .append(self.line_())
-                    .append(self.punct(")"))
-                    .group()
+            Expression::Aggregate(assocs) => {
+                self.format_aggregate(assocs, expr.span.start_token, expr.span.end_token)
             }
             Expression::Qualified(qualified) => self.format_qualified_expression(qualified),
             Expression::Name(name) => self.format_name(name),
-            Expression::Literal(literal) => self.format_literal(literal),
-            Expression::New(allocator) => self.format_allocator(allocator),
-            Expression::Parenthesized(inner) => {
-                let inner_doc = self.format_expression((**inner).as_ref());
-                self.punct("(").append(inner_doc).append(self.punct(")"))
+            Expression::Literal(literal) => self.format_literal(literal, expr.span.start_token),
+            Expression::New(allocator) => {
+                let inner = match &allocator.item {
+                    Allocator::Qualified(q) => self.format_qualified_expression(q),
+                    Allocator::Subtype(s) => self.format_subtype_indication(s),
+                };
+                self.kw("new").append(self.space()).append(inner)
             }
+            Expression::Parenthesized(inner) => self
+                .punct("(")
+                .append(
+                    self.trailing_then(expr.span.start_token, self.nil())
+                        .append(self.leading_comments(inner.get_start_token()))
+                        .append(self.format_expression((**inner).as_ref()))
+                        .align(),
+                )
+                .append(self.punct(")")),
         }
     }
 
-    /// Flatten a left-associative chain of the same binary operator into a
-    /// list of operands. For `((a or b) or c) or d` with `target_op="or"`,
-    /// produces `[a, b, c, d]`. Operands that use a different operator are
-    /// formatted as complete sub-expressions.
+    /// Flatten a left-associative chain of `target` (`((a or b) or c)`) into
+    /// operands `[a, b, c]` and the operator tokens between them.
     fn collect_binary_chain(
         &self,
-        target_op: &str,
+        target: Operator,
         expr: WithTokenSpan<&Expression>,
-        operands: &mut Vec<Doc<'a>>,
+        operands: &mut Vec<(Doc<'a>, TokenId)>,
+        op_tokens: &mut Vec<TokenId>,
     ) {
-        if let Expression::Binary(op, lhs, _rhs) = expr.item {
-            let op_str = op.item.item.to_string().to_lowercase();
-            if op_str == target_op {
-                // Recurse into LHS (left-associative chain)
-                self.collect_binary_chain(target_op, (**lhs).as_ref(), operands);
-                // RHS is always a leaf of the chain
-                operands.push(self.format_expression((**_rhs).as_ref()));
-                return;
-            }
+        if let Expression::Binary(op, lhs, rhs) = expr.item
+            && op.item.item == target
+        {
+            self.collect_binary_chain(target, (**lhs).as_ref(), operands, op_tokens);
+            op_tokens.push(op.token);
+            // The operator's comments come first (see `format_expression`).
+            let doc = self.format_expression((**rhs).as_ref());
+            operands.push((doc, rhs.get_start_token()));
+            return;
         }
-        // Not the same operator — format as a complete expression
-        operands.push(self.format_expression(expr));
+        let start = expr.span.start_token;
+        operands.push((self.format_expression(expr), start));
     }
 
-    fn format_literal(&self, literal: &Literal) -> Doc<'a> {
+    fn format_aggregate(
+        &self,
+        assocs: &[WithTokenSpan<ElementAssociation>],
+        open: TokenId,
+        close: TokenId,
+    ) -> Doc<'a> {
+        let items = assocs
+            .iter()
+            .map(|a| ListItem {
+                doc: self.format_element_association(a),
+                start: a.get_start_token(),
+                end: a.get_end_token(),
+            })
+            .collect();
+        let seps: Vec<_> = assocs.iter().map(|a| a.get_end_token() + 1).collect();
+        let delims =
+            (self.is_kind(open, "(") && self.is_kind(close, ")")).then_some(Delims { open, close });
+        let doc = self.separated_list(items, &seps, ",", delims, ListLayout::Fit);
+        if delims.is_none() { self.parens(doc) } else { doc }
+    }
+
+    /// A literal, spelled as in the source (keeps `1.0`, `16#FF#`, `x"0F"`,
+    /// `1_000`, ...).  `token` is the literal's first token.
+    fn format_literal(&self, literal: &Literal, token: TokenId) -> Doc<'a> {
+        let source = || self.source_text(token).map(|s| self.text(s));
         match literal {
-            Literal::AbstractLiteral(al) => match al {
-                AbstractLiteral::Integer(i) => self.arena.text(i.to_string()),
-                AbstractLiteral::Real(r) => self.arena.text(r.to_string()),
-            },
-            Literal::Character(c) => self.arena.text(format!("'{}'", *c as char)),
-            Literal::String(s) => {
-                let mut out = String::from('"');
-                for byte in &s.bytes {
-                    if *byte == b'"' {
-                        out.push('"');
-                    }
-                    out.push(*byte as char);
-                }
-                out.push('"');
-                self.arena.text(out)
-            }
-            Literal::BitString(bs) => self.arena.text(bs.to_string()),
-            // Physical(PhysicalLiteral) where unit is WithRef<Ident> = WithRef<WithToken<Symbol>>
-            Literal::Physical(phys) => {
-                let num = match &phys.value {
-                    AbstractLiteral::Integer(i) => i.to_string(),
-                    AbstractLiteral::Real(r) => r.to_string(),
-                };
-                // unit.item is WithToken<Symbol>; unit.item.item is Symbol
-                self.arena
-                    .text(num)
-                    .append(self.space())
-                    .append(self.ident(&phys.unit.item.item.name_utf8()))
-            }
             Literal::Null => self.kw("null"),
+            Literal::Physical(phys) => self.format_physical_literal(token, phys),
+            Literal::AbstractLiteral(al) => source().unwrap_or_else(|| self.text(al.to_string())),
+            Literal::BitString(bs) => source().unwrap_or_else(|| self.text(bs.to_string())),
+            Literal::Character(c) => {
+                source().unwrap_or_else(|| self.text(format!("'{}'", *c as char)))
+            }
+            Literal::String(s) => source().unwrap_or_else(|| {
+                let body: String = s.bytes.iter().map(|b| *b as char).collect();
+                self.text(format!("\"{}\"", body.replace('"', "\"\"")))
+            }),
         }
+    }
+
+    /// `<value> <unit>`; `token` is the value's token (if the value was
+    /// written: a bare unit name is also a physical literal).
+    pub fn format_physical_literal(&self, token: TokenId, phys: &PhysicalLiteral) -> Doc<'a> {
+        let unit = self.ident(&phys.unit.item.item.name_utf8());
+        if token == phys.unit.item.token {
+            return unit;
+        }
+        let value = self
+            .source_text(token)
+            .map_or_else(|| self.text(phys.value.to_string()), |s| self.text(s));
+        value.append(self.space()).append(unit)
     }
 
     pub fn format_qualified_expression(&self, expr: &QualifiedExpression) -> Doc<'a> {
-        // expr.expr is WithTokenSpan<Expression>; .as_ref() gives WithTokenSpan<&Expression>
         self.format_name(&expr.type_mark.item)
             .append(self.punct("'"))
             .append(self.format_expression(expr.expr.as_ref()))
     }
 
-    fn format_allocator(&self, allocator: &WithTokenSpan<Allocator>) -> Doc<'a> {
-        let inner = match &allocator.item {
-            // Allocator::Qualified holds Box<QualifiedExpression>
-            Allocator::Qualified(q) => self.format_qualified_expression(q),
-            Allocator::Subtype(s) => self.format_subtype_indication(s),
-        };
-        self.kw("new").append(self.space()).append(inner)
-    }
-
     pub fn format_element_association(&self, assoc: &WithTokenSpan<ElementAssociation>) -> Doc<'a> {
         match &assoc.item {
-            ElementAssociation::Positional(expr) => {
-                // expr is WithTokenSpan<Expression>; .as_ref() is correct
-                self.format_expression(expr.as_ref())
-            }
-            ElementAssociation::Named(choices, expr) => {
-                let choices_doc = self.intersperse(
-                    choices.iter().map(|c| self.format_choice(c)),
-                    self.space().append(self.punct("|")).append(self.space()),
-                );
-                choices_doc
-                    .append(self.space())
-                    .append(self.punct("=>"))
-                    .append(self.space())
-                    .append(self.format_expression(expr.as_ref()))
-            }
+            ElementAssociation::Positional(expr) => self.format_expression(expr.as_ref()),
+            ElementAssociation::Named(choices, expr) => self
+                .format_choices(choices)
+                .append(self.punct(" =>"))
+                .append(self.after_operator(self.prev_token(expr.get_start_token()), expr)),
         }
     }
 
@@ -175,48 +222,63 @@ impl<'a> Formatter<'a> {
         }
     }
 
+    /// `a | b | c`.
+    /// `a | b | c`; when too long (or commented), one choice per line:
+    ///
+    /// ```vhdl
+    /// when a |  -- comment
+    ///      b |
+    ///      c =>
+    /// ```
+    pub fn format_choices(&self, choices: &[WithTokenSpan<Choice>]) -> Doc<'a> {
+        let mut doc = self.nil();
+        for (i, choice) in choices.iter().enumerate() {
+            if i > 0 {
+                let bar = choice.get_start_token() - 1;
+                let comments = self.take_trailing(bar - 1, bar);
+                let after_bar = if comments.is_empty() {
+                    self.line()
+                } else {
+                    self.comments_doc(comments).append(self.hardline())
+                };
+                doc = doc
+                    .append(self.punct(" |"))
+                    .append(after_bar)
+                    .append(self.leading_comments(choice.get_start_token()));
+            }
+            doc = doc.append(self.format_choice(choice));
+        }
+        doc.align().group()
+    }
+
     // -------------------------------------------------------------------------
-    // Subtype indication and constraints
+    // Subtype indications and constraints
     // -------------------------------------------------------------------------
 
     pub fn format_subtype_indication(&self, indication: &SubtypeIndication) -> Doc<'a> {
-        let resolution = if let Some(res) = &indication.resolution {
-            self.format_resolution_indication(res).append(self.space())
-        } else {
-            self.nil()
-        };
-        let type_mark = self.format_name(&indication.type_mark.item);
-        let constraint = if let Some(c) = &indication.constraint {
-            self.format_subtype_constraint(c)
-        } else {
-            self.nil()
-        };
-        resolution.append(type_mark).append(constraint)
+        self.opt(indication.resolution.as_ref(), |r| {
+            self.format_resolution_indication(r).append(self.space())
+        })
+        .append(self.format_name(&indication.type_mark.item))
+        .append(self.opt(indication.constraint.as_ref(), |c| self.format_subtype_constraint(c)))
     }
 
     fn format_resolution_indication(&self, res: &ResolutionIndication) -> Doc<'a> {
         match res {
             ResolutionIndication::FunctionName(name) => self.format_name(&name.item),
-            ResolutionIndication::ArrayElement(name) => {
-                self.punct("(").append(self.format_name(&name.item)).append(self.punct(")"))
-            }
+            ResolutionIndication::ArrayElement(name) => self.parens(self.format_name(&name.item)),
             ResolutionIndication::Record(record) => {
-                let items: Vec<Doc<'a>> = record
-                    .item
-                    .iter()
-                    .map(|elem| {
-                        self.ident(&elem.ident.item.name_utf8())
-                            .append(self.space())
-                            .append(self.format_resolution_indication(&elem.resolution))
-                    })
-                    .collect();
-                self.punct("(")
-                    .append(self.intersperse(items, self.punct(",").append(self.space())))
-                    .append(self.punct(")"))
+                let items = record.item.iter().map(|elem| {
+                    self.ident(&elem.ident.item.name_utf8())
+                        .append(self.space())
+                        .append(self.format_resolution_indication(&elem.resolution))
+                });
+                self.parens(self.intersperse(items, self.text(", ")))
             }
         }
     }
 
+    #[must_use]
     pub fn format_subtype_constraint(
         &self,
         constraint: &WithTokenSpan<SubtypeConstraint>,
@@ -228,71 +290,59 @@ impl<'a> Formatter<'a> {
                 .append(self.space())
                 .append(self.format_range(range)),
             SubtypeConstraint::Array(ranges, element) => {
-                let range_docs: Vec<Doc<'a>> =
-                    ranges.iter().map(|r| self.format_discrete_range(&r.item)).collect();
-                let ranges_doc = self.intersperse(range_docs, self.punct(",").append(self.space()));
-                let elem_doc = if let Some(e) = element {
-                    self.format_subtype_constraint(e)
+                // An empty index list is the VHDL-2008 `(open)` constraint.
+                let ranges = if ranges.is_empty() {
+                    self.kw("open")
                 } else {
-                    self.nil()
+                    self.intersperse(
+                        ranges.iter().map(|r| self.format_discrete_range(&r.item)),
+                        self.text(", "),
+                    )
                 };
-                self.punct("(").append(ranges_doc).append(self.punct(")")).append(elem_doc)
+                self.parens(ranges)
+                    .append(self.opt(element.as_ref(), |e| self.format_subtype_constraint(e)))
             }
             SubtypeConstraint::Record(elements) => {
-                let items: Vec<Doc<'a>> = elements
-                    .iter()
-                    .map(|e| {
-                        self.ident(&e.ident.item.name_utf8())
-                            .append(self.format_subtype_constraint(&e.constraint))
-                    })
-                    .collect();
-                self.punct("(")
-                    .append(self.intersperse(items, self.punct(",").append(self.space())))
-                    .append(self.punct(")"))
+                let items = elements.iter().map(|e| {
+                    self.ident(&e.ident.item.name_utf8())
+                        .append(self.format_subtype_constraint(&e.constraint))
+                });
+                self.parens(self.intersperse(items, self.text(", ")))
             }
         }
     }
 
     // -------------------------------------------------------------------------
-    // Ranges and discrete ranges
+    // Ranges
     // -------------------------------------------------------------------------
 
+    #[must_use]
     pub fn format_range(&self, range: &Range) -> Doc<'a> {
         match range {
             Range::Range(constraint) => {
-                // left_expr/right_expr are Box<WithTokenSpan<Expression>>; use &* to get
-                // &WithTokenSpan<Expression> then auto-deref calls WithTokenSpan::as_ref()
-                let left = self.format_expression((*constraint.left_expr).as_ref());
                 let dir = match constraint.direction {
-                    vhdl_lang::ast::Direction::Ascending => self.kw("to"),
-                    vhdl_lang::ast::Direction::Descending => self.kw("downto"),
+                    Direction::Ascending => "to",
+                    Direction::Descending => "downto",
                 };
-                let right = self.format_expression((*constraint.right_expr).as_ref());
-                left.append(self.space()).append(dir).append(self.space()).append(right)
+                self.format_expression((*constraint.left_expr).as_ref())
+                    .append(self.space())
+                    .append(self.kw(dir))
+                    .append(self.space())
+                    .append(self.format_expression((*constraint.right_expr).as_ref()))
             }
-            // attr is Box<AttributeName>
-            Range::Attribute(attr) => self.format_range_attribute(attr),
+            Range::Attribute(attr) => self.format_attribute_name(attr),
         }
-    }
-
-    fn format_range_attribute(&self, attr: &AttributeName) -> Doc<'a> {
-        // Delegate to the name formatter which handles AttributeName fully
-        self.format_attribute_name(attr)
     }
 
     pub fn format_discrete_range(&self, range: &DiscreteRange) -> Doc<'a> {
         match range {
             DiscreteRange::Discrete(type_mark, constraint) => {
-                let tm = self.format_name(&type_mark.item);
-                // constraint is Option<Range>, not Option<SubtypeConstraint>
-                if let Some(r) = constraint {
-                    tm.append(self.space())
+                self.format_name(&type_mark.item).append(self.opt(constraint.as_ref(), |r| {
+                    self.space()
                         .append(self.kw("range"))
                         .append(self.space())
                         .append(self.format_range(r))
-                } else {
-                    tm
-                }
+                }))
             }
             DiscreteRange::Range(range) => self.format_range(range),
         }

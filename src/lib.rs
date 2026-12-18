@@ -1,127 +1,122 @@
 pub mod config;
 pub mod fmt;
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use pretty::Arena;
+use vhdl_lang::ast::AnyDesignUnit;
 use vhdl_lang::{Token, VHDLParser, VHDLStandard};
 
 use config::FormatConfig;
-use fmt::Formatter;
+use fmt::{Formatter, SourceText};
 
+type DesignUnits = Vec<(Vec<Token>, AnyDesignUnit)>;
+
+/// Parse `source`, returning the design units or the formatted diagnostics.
+fn parse(source: &str, standard: VHDLStandard) -> Result<DesignUnits, String> {
+    let parser = VHDLParser::new(standard);
+    let vhdl_source = vhdl_lang::Source::inline(Path::new("<input>"), source);
+    let mut diagnostics = Vec::new();
+    let design_file = parser.parse_design_source(&vhdl_source, &mut diagnostics);
+    if diagnostics.is_empty() {
+        return Ok(design_file.design_units);
+    }
+    Err(diagnostics
+        .iter()
+        .map(|d| {
+            let pos = d.pos.range().start;
+            format!("{}:{}: {}", pos.line + 1, pos.character + 1, d.message)
+        })
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// Format VHDL source code.
+///
+/// # Errors
+///
+/// Returns the parser diagnostics when `source` does not parse.
 pub fn format_source(
     source: &str,
     config: &FormatConfig,
     standard: VHDLStandard,
 ) -> Result<String, String> {
-    let parser = VHDLParser::new(standard);
-    let vhdl_source = vhdl_lang::Source::inline(Path::new("<stdin>"), source);
-    let mut diagnostics = Vec::new();
-    let design_file = parser.parse_design_source(&vhdl_source, &mut diagnostics);
-
-    if !diagnostics.is_empty() {
-        let errors: Vec<String> = diagnostics
-            .iter()
-            .map(|d| {
-                let pos = d.pos.range();
-                format!("{}:{}: {}", pos.start.line + 1, pos.start.character + 1, d.message)
-            })
-            .collect();
-        return Err(errors.join("\n"));
-    }
-
+    let units = parse(source, standard)?;
     let arena = Arena::new();
+    let text = SourceText::new(source);
 
     let mut output = String::new();
-    for (i, (tokens, unit)) in design_file.design_units.iter().enumerate() {
+    for (i, (tokens, unit)) in units.iter().enumerate() {
         if i > 0 {
-            output.push('\n');
+            output.push_str("\n\n");
         }
-        let formatter = Formatter::with_tokens(&arena, config, tokens.as_slice());
+        let formatter = Formatter::new(&arena, config, tokens, &text);
         let doc = formatter.format_design_unit(unit);
         doc.render_fmt(config.line_length, &mut output).map_err(|e| e.to_string())?;
-        output.push('\n');
     }
 
-    output = output.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
+    // The pretty printer indents empty lines inside nested blocks.
+    let mut output: String = output
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim_end()
+        .to_string();
 
-    output = output.trim_end().to_string();
+    // Comments after the last design unit are not attached to any token.
+    if let Some(last_token) = units.last().and_then(|(tokens, _)| tokens.last()) {
+        let last_line = usize::try_from(last_token.pos.end().line).unwrap_or(usize::MAX);
+        let rest: Vec<&str> = text.lines_from(last_line.saturating_add(1)).collect();
+        if rest.iter().any(|l| !l.trim().is_empty()) {
+            for line in rest {
+                output.push('\n');
+                output.push_str(line.trim_end());
+            }
+        }
+    }
 
     Ok(output)
 }
 
-/// Verify formatting by re-parsing, checking idempotency, and checking comment preservation.
+/// Verify a formatting result: it must parse, be idempotent, and keep every
+/// comment of the source.  Returns the (stable) formatted text.
+///
+/// # Errors
+///
+/// Returns a description of the first check that failed.
 pub fn verify_formatting(
     source: &str,
     formatted: &str,
     config: &FormatConfig,
     standard: VHDLStandard,
 ) -> Result<String, String> {
-    let parser = VHDLParser::new(standard);
-    let out_source = vhdl_lang::Source::inline(Path::new("<verify>"), formatted);
-    let mut diagnostics = Vec::new();
-    let _out_file = parser.parse_design_source(&out_source, &mut diagnostics);
-    if !diagnostics.is_empty() {
-        let errors: Vec<String> = diagnostics
-            .iter()
-            .map(|d| {
-                let pos = d.pos.range();
-                format!("{}:{}: {}", pos.start.line + 1, pos.start.character + 1, d.message)
-            })
-            .collect();
-        return Err(format!("formatted output has parse errors:\n{}", errors.join("\n")));
+    let out_units = parse(formatted, standard)
+        .map_err(|e| format!("formatted output has parse errors:\n{e}"))?;
+
+    let reformatted =
+        format_source(formatted, config, standard).map_err(|e| format!("re-format failed: {e}"))?;
+    if reformatted != formatted {
+        return Err("formatting is not idempotent".into());
     }
 
-    let mut stable = formatted.to_string();
-    for _ in 0..4 {
-        let reformatted = format_source(&stable, config, standard)
-            .map_err(|e| format!("re-format failed: {e}"))?;
-        if stable == reformatted {
-            break;
-        }
-        stable = reformatted;
-    }
-    let final_check =
-        format_source(&stable, config, standard).map_err(|e| format!("re-format failed: {e}"))?;
-    if stable != final_check {
-        return Err("formatting does not converge after 5 passes".into());
+    let in_units = parse(source, standard)?;
+    if comments(&in_units) != comments(&out_units) {
+        return Err("comments were lost or duplicated during formatting".into());
     }
 
-    let in_source = vhdl_lang::Source::inline(Path::new("<verify-in>"), source);
-    let mut in_diag = Vec::new();
-    let in_file = parser.parse_design_source(&in_source, &mut in_diag);
-
-    let stable_source = vhdl_lang::Source::inline(Path::new("<verify-out>"), &stable);
-    let mut stable_diag = Vec::new();
-    let stable_file = parser.parse_design_source(&stable_source, &mut stable_diag);
-
-    let in_comments = collect_comments(&in_file.design_units);
-    let out_comments = collect_comments(&stable_file.design_units);
-
-    let missing: BTreeSet<_> = in_comments.difference(&out_comments).collect();
-    if !missing.is_empty() {
-        return Err(format!("{} comment(s) lost during formatting", missing.len()));
-    }
-
-    Ok(stable)
+    Ok(reformatted)
 }
 
-fn collect_comments(
-    design_units: &[(Vec<Token>, vhdl_lang::ast::AnyDesignUnit)],
-) -> BTreeSet<String> {
-    let mut comments = BTreeSet::new();
-    for (tokens, _) in design_units {
-        for token in tokens {
-            if let Some(tc) = &token.comments {
-                for c in &tc.leading {
-                    comments.insert(c.value.trim_end().to_string());
-                }
-                if let Some(c) = &tc.trailing {
-                    comments.insert(c.value.trim_end().to_string());
-                }
-            }
+/// All comments of the design units, sorted (a multiset).
+fn comments(units: &DesignUnits) -> Vec<String> {
+    let mut out = Vec::new();
+    for token in units.iter().flat_map(|(tokens, _)| tokens) {
+        if let Some(tc) = &token.comments {
+            out.extend(tc.leading.iter().map(|c| c.value.trim_end().to_string()));
+            out.extend(tc.trailing.iter().map(|c| c.value.trim_end().to_string()));
         }
     }
-    comments
+    out.sort();
+    out
 }

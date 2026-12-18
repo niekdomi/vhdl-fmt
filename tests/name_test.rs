@@ -4,10 +4,7 @@ use common::assert_format;
 
 // FIXME: Must not force a name
 fn wrap(expr: &str) -> String {
-    format!(
-        "architecture rtl of e is begin process begin v := {expr}; end process; end rtl;",
-        expr = expr
-    )
+    format!("architecture rtl of e is begin process begin v := {expr}; end process; end rtl;")
 }
 
 //===----------------------------------------------------------------------===//
@@ -18,13 +15,13 @@ fn wrap(expr: &str) -> String {
 fn selected_name() {
     assert_format(
         &wrap("pkg.item"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
         v := pkg.item;
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -36,13 +33,13 @@ end architecture rtl;"#,
 fn function_call_with_args() {
     assert_format(
         &wrap("to_integer(unsigned(data))"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
         v := to_integer(unsigned(data));
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -54,13 +51,13 @@ end architecture rtl;"#,
 fn indexed_name() {
     assert_format(
         &wrap("arr(5)"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
         v := arr(5);
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -72,13 +69,13 @@ end architecture rtl;"#,
 fn sliced_name() {
     assert_format(
         &wrap("vec(7 downto 0)"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
         v := vec(7 downto 0);
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -90,9 +87,9 @@ end architecture rtl;"#,
 fn selected_all_name() {
     assert_format(
         "package p is use work.pkg.all; end p;",
-        r#"package p is
+        r"package p is
     use work.pkg.all;
-end package p;"#,
+end package p;",
     );
 }
 
@@ -104,13 +101,13 @@ end package p;"#,
 fn attribute_event() {
     assert_format(
         &wrap("clk'event"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
         v := clk'event;
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -118,13 +115,13 @@ end architecture rtl;"#,
 fn attribute_length() {
     assert_format(
         &wrap("arr'length"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
         v := arr'length;
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }
 
@@ -132,9 +129,9 @@ end architecture rtl;"#,
 fn attribute_range() {
     assert_format(
         "package p is subtype r is integer range arr'range; end p;",
-        r#"package p is
+        r"package p is
     subtype r is integer range arr'range;
-end package p;"#,
+end package p;",
     );
 }
 
@@ -142,12 +139,12 @@ end package p;"#,
 fn attribute_with_expression() {
     assert_format(
         &wrap("arr'left(1)"),
-        r#"architecture rtl of e is
+        r"architecture rtl of e is
 begin
     process
     begin
         v := arr'left(1);
     end process;
-end architecture rtl;"#,
+end architecture rtl;",
     );
 }

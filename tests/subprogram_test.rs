@@ -4,10 +4,9 @@ use common::assert_format;
 
 fn wrap(decl: &str) -> String {
     format!(
-        r#"package p is
+        r"package p is
 {decl}
-end p;"#,
-        decl = decl
+end p;"
     )
 }
 
@@ -19,9 +18,9 @@ end p;"#,
 fn procedure_declaration() {
     assert_format(
         &wrap("procedure reset;"),
-        r#"package p is
+        r"package p is
     procedure reset;
-end package p;"#,
+end package p;",
     );
 }
 
@@ -29,9 +28,9 @@ end package p;"#,
 fn impure_function() {
     assert_format(
         &wrap("impure function f return integer;"),
-        r#"package p is
-    function f return integer;
-end package p;"#,
+        r"package p is
+    impure function f return integer;
+end package p;",
     );
 }
 
@@ -43,11 +42,9 @@ end package p;"#,
 fn function_with_return() {
     assert_format(
         &wrap("function add(a, b : integer) return integer;"),
-        r#"package p is
-    pure function add (
-        constant a, b : integer
-    ) return integer;
-end package p;"#,
+        r"package p is
+    function add (a, b : integer) return integer;
+end package p;",
     );
 }
 
@@ -59,14 +56,12 @@ end package p;"#,
 fn generic_procedure() {
     assert_format(
         &wrap("procedure proc generic(type t) parameter(x : t);"),
-        r#"package p is
+        r"package p is
     procedure proc
         generic (
             type t
-        ) (
-        constant x : t
-    );
-end package p;"#,
+        ) parameter (x : t);
+end package p;",
     );
 }
 
@@ -77,48 +72,46 @@ end package p;"#,
 #[test]
 fn function_body() {
     assert_format(
-        r#"package body p is function inc(x : integer) return integer is begin return x + 1; end inc; end p;"#,
-        r#"package body p is
-    pure function inc (
-        constant x : integer
-    ) return integer is
+        r"package body p is function inc(x : integer) return integer is begin return x + 1; end inc; end p;",
+        r"package body p is
+    function inc (x : integer) return integer is
     begin
         return x + 1;
     end function inc;
-end package body p;"#,
+end package body p;",
     );
 }
 
 #[test]
 fn procedure_body() {
     assert_format(
-        r#"package body p is procedure proc is begin null; end proc; end p;"#,
-        r#"package body p is
+        r"package body p is procedure proc is begin null; end proc; end p;",
+        r"package body p is
     procedure proc is
     begin
         null;
     end procedure proc;
-end package body p;"#,
+end package body p;",
     );
 }
 
 #[test]
 fn procedure_body_with_comments() {
     assert_format(
-        r#"-- proc body leading
+        r"-- proc body leading
 package body p is -- body comment
 procedure proc is -- proc comment
 begin -- begin comment
 null; -- null comment
 end proc; -- end proc
-end p; -- end body"#,
-        r#"-- proc body leading
+end p; -- end body",
+        r"-- proc body leading
 package body p is -- body comment
     procedure proc is -- proc comment
     begin -- begin comment
         null; -- null comment
     end procedure proc; -- end proc
-end package body p; -- end body"#,
+end package body p; -- end body",
     );
 }
 
@@ -144,8 +137,8 @@ end package p;"#,
 fn function_instantiation() {
     assert_format(
         &wrap("function my_add is new generic_add generic map(t => integer);"),
-        r#"package p is
+        r"package p is
     function my_add is new generic_add generic map (t => integer);
-end package p;"#,
+end package p;",
     );
 }

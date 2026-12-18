@@ -1,72 +1,90 @@
-use vhdl_lang::HasTokenSpan;
 use vhdl_lang::ast::{
-    AnyDesignUnit, AnyPrimaryUnit, AnySecondaryUnit, ArchitectureBody, ConfigurationDeclaration,
-    ConfigurationItem, ContextDeclaration, ContextItem, EntityDeclaration, PackageBody,
-    PackageDeclaration,
+    AnyDesignUnit, AnyPrimaryUnit, AnySecondaryUnit, ArchitectureBody, BlockConfiguration,
+    ComponentConfiguration, ConfigurationDeclaration, ConfigurationItem, ContextDeclaration,
+    ContextItem, ContextReference, EntityDeclaration, PackageBody, PackageDeclaration,
 };
+use vhdl_lang::{HasTokenSpan, TokenId};
 
-use crate::fmt::{Doc, Formatter};
+use crate::fmt::{Doc, Formatter, ListItem};
 
 impl<'a> Formatter<'a> {
     // -------------------------------------------------------------------------
-    // Top-level entry point
+    // Entry point
     // -------------------------------------------------------------------------
 
     pub fn format_design_unit(&self, unit: &AnyDesignUnit) -> Doc<'a> {
-        let start = unit.get_start_token();
-        let leading = self.leading_comments(start);
         let doc = match unit {
-            AnyDesignUnit::Primary(p) => self.format_primary_unit(p),
-            AnyDesignUnit::Secondary(s) => self.format_secondary_unit(s),
+            AnyDesignUnit::Primary(p) => match p {
+                AnyPrimaryUnit::Entity(e) => self.format_entity(e),
+                AnyPrimaryUnit::Configuration(c) => self.format_configuration(c),
+                AnyPrimaryUnit::Package(p) => self.format_package(p),
+                AnyPrimaryUnit::PackageInstance(p) => self
+                    .format_context_clause(&p.context_clause, p.get_start_token())
+                    .append(self.leading_comments(p.get_start_token()))
+                    .append(self.format_package_instantiation(p)),
+                AnyPrimaryUnit::Context(c) => self.format_context(c),
+            },
+            AnyDesignUnit::Secondary(s) => match s {
+                AnySecondaryUnit::Architecture(a) => self.format_architecture(a),
+                AnySecondaryUnit::PackageBody(b) => self.format_package_body(b),
+            },
         };
-        let doc = self.with_trailing_comments(unit, doc);
-        leading.append(doc)
+        self.with_trailing_comments(unit, doc)
     }
 
-    fn format_primary_unit(&self, unit: &AnyPrimaryUnit) -> Doc<'a> {
-        match unit {
-            AnyPrimaryUnit::Entity(e) => self.format_entity(e),
-            AnyPrimaryUnit::Configuration(c) => self.format_configuration(c),
-            AnyPrimaryUnit::Package(p) => self.format_package(p),
-            AnyPrimaryUnit::PackageInstance(p) => self.format_package_instantiation(p),
-            AnyPrimaryUnit::Context(c) => self.format_context(c),
-        }
-    }
-
-    fn format_secondary_unit(&self, unit: &AnySecondaryUnit) -> Doc<'a> {
-        match unit {
-            AnySecondaryUnit::Architecture(a) => self.format_architecture(a),
-            AnySecondaryUnit::PackageBody(b) => self.format_package_body(b),
-        }
+    /// `<context clause><leading comments><words> is<comment>`: the opening
+    /// line shared by all design units.
+    fn unit_header(
+        &self,
+        context: &[ContextItem],
+        start: TokenId,
+        header: Doc<'a>,
+        is_token: Option<TokenId>,
+    ) -> Doc<'a> {
+        self.format_context_clause(context, start)
+            .append(self.leading_comments(start))
+            .append(header)
+            .append(self.space())
+            .append(self.kw("is"))
+            .append(self.opt(is_token, |t| self.trailing_comment(t)))
     }
 
     // -------------------------------------------------------------------------
-    // Context clause  (library / use / context items at the top of a unit)
+    // Context clause (library / use / context items before a unit)
     // -------------------------------------------------------------------------
 
-    pub fn format_context_clause(&self, clause: &[ContextItem]) -> Doc<'a> {
-        if clause.is_empty() {
+    /// The context clause followed by a line break (and a blank line when
+    /// the source had one before the unit keyword `unit_start`).
+    fn format_context_clause(&self, clause: &[ContextItem], unit_start: TokenId) -> Doc<'a> {
+        let Some(last) = clause.last() else {
             return self.nil();
-        }
-        let body = self.format_item_list(
-            clause,
+        };
+        let blank = if self.has_blank_before(last.get_end_token(), unit_start) {
+            self.hardline()
+        } else {
+            self.nil()
+        };
+        self.format_context_items(clause).append(self.hardline()).append(blank)
+    }
+
+    fn format_context_items(&self, items: &[ContextItem]) -> Doc<'a> {
+        self.format_item_list(
+            items,
             |item| (item.get_start_token(), item.get_end_token()),
-            |_, _, _| 0, // no alignment grouping
-            |_, _, _, _| unreachable!(),
-            Self::format_context_item,
-        );
-        body.append(self.hardline())
+            |_| None::<()>,
+            |f, run| run.iter().map(|item| f.format_context_item(item)).collect(),
+        )
     }
 
     fn format_context_item(&self, item: &ContextItem) -> Doc<'a> {
         match item {
             ContextItem::Library(lib) => self.format_library_clause(lib),
             ContextItem::Use(use_clause) => self.format_use_clause(use_clause),
-            ContextItem::Context(ctx_ref) => self.format_context_reference(ctx_ref),
+            ContextItem::Context(ctx) => self.format_context_reference(ctx),
         }
     }
 
-    fn format_context_reference(&self, ctx: &vhdl_lang::ast::ContextReference) -> Doc<'a> {
+    fn format_context_reference(&self, ctx: &ContextReference) -> Doc<'a> {
         self.kw("context")
             .append(self.space())
             .append(self.format_name_list(&ctx.name_list))
@@ -74,379 +92,208 @@ impl<'a> Formatter<'a> {
     }
 
     // -------------------------------------------------------------------------
-    // Entity declaration
+    // Entity
     // -------------------------------------------------------------------------
 
-    pub fn format_entity(&self, entity: &EntityDeclaration) -> Doc<'a> {
-        let context_doc = self.format_context_clause(&entity.context_clause);
-        let name = self.ident(&entity.ident.tree.item.name_utf8());
+    fn format_entity(&self, entity: &EntityDeclaration) -> Doc<'a> {
+        let name = || self.ident(&entity.ident.tree.item.name_utf8());
+        let mut sections = Vec::new();
+        sections
+            .extend(entity.generic_clause.as_ref().map(|g| self.interface_clause("generic", g)));
+        sections.extend(entity.port_clause.as_ref().map(|p| self.interface_clause("port", p)));
+        sections.extend(self.declarations_section(&entity.decl));
 
-        let generics_doc = if let Some(generics) = &entity.generic_clause {
-            self.nest(
-                self.hardline()
-                    .append(self.kw("generic"))
-                    .append(self.space())
-                    .append(self.format_interface_list_semi(generics)),
-            )
-        } else {
-            self.nil()
-        };
-
-        let ports_doc = if let Some(ports) = &entity.port_clause {
-            self.nest(
-                self.hardline()
-                    .append(self.kw("port"))
-                    .append(self.space())
-                    .append(self.format_interface_list_semi(ports)),
-            )
-        } else {
-            self.nil()
-        };
-
-        let decls_doc = if entity.decl.is_empty() {
-            self.nil()
-        } else {
-            self.nest(self.hardline().append(self.format_declarations(&entity.decl)))
-        };
-
-        let begin_stmts_doc = if entity.statements.is_empty() {
-            self.nil()
-        } else if let Some(begin_tok) = entity.begin_token {
-            self.hardline()
-                .append(self.kw_tok("begin", begin_tok))
+        // An empty statement part is dropped, unless `begin` carries comments.
+        let keep_begin = !entity.statements.is_empty()
+            || entity.begin_token.is_some_and(|t| self.has_comments_in_span(t, t));
+        let statements = if keep_begin {
+            self.break_kw("begin", entity.begin_token)
                 .append(self.format_concurrent_statements(&entity.statements))
         } else {
-            self.hardline()
-                .append(self.kw("begin"))
-                .append(self.format_concurrent_statements(&entity.statements))
+            self.nil()
         };
 
-        let end_trailing = self.trailing_comment(entity.get_end_token());
-
-        context_doc
-            .append(self.kw("entity"))
-            .append(self.space())
-            .append(name.clone())
-            .append(self.space())
-            .append(self.kw("is"))
-            .append(generics_doc)
-            .append(ports_doc)
-            .append(decls_doc)
-            .append(begin_stmts_doc)
-            .append(self.hardline())
-            .append(self.kw_tok("end", entity.end_token))
-            .append(self.space())
-            .append(self.kw("entity"))
-            .append(self.space())
-            .append(name)
-            .append(self.punct(";"))
-            .append(end_trailing)
+        let header = self.kw("entity").append(self.space()).append(name());
+        self.unit_header(
+            &entity.context_clause,
+            entity.get_start_token(),
+            header,
+            Some(entity.is_token()),
+        )
+        .append(self.block_sections(sections))
+        .append(statements)
+        .append(self.end_clause(Some(entity.end_token), &["entity"], Some(name())))
     }
 
     // -------------------------------------------------------------------------
-    // Architecture body
+    // Architecture
     // -------------------------------------------------------------------------
 
-    pub fn format_architecture(&self, arch: &ArchitectureBody) -> Doc<'a> {
-        let context_doc = self.format_context_clause(&arch.context_clause);
-        // ident is WithDecl<Ident> = WithDecl<WithToken<Symbol>>; name via .tree.item
-        let arch_name = self.ident(&arch.ident.tree.item.name_utf8());
-        // entity_name is WithRef<Ident> = WithRef<WithToken<Symbol>>; name via .item.item
-        let entity_name = self.ident(&arch.entity_name.item.item.name_utf8());
-
-        let decls_doc = if arch.decl.is_empty() {
-            self.nil()
-        } else {
-            self.nest(self.hardline().append(self.format_declarations(&arch.decl)))
-        };
-
-        let stmts_doc = self.format_concurrent_statements(&arch.statements);
-
-        let end_trailing = self.trailing_comment(arch.get_end_token());
-
-        context_doc
-            .append(self.kw("architecture"))
+    fn format_architecture(&self, arch: &ArchitectureBody) -> Doc<'a> {
+        let name = || self.ident(&arch.ident.tree.item.name_utf8());
+        let header = self
+            .kw("architecture")
             .append(self.space())
-            .append(arch_name.clone())
+            .append(name())
             .append(self.space())
             .append(self.kw("of"))
             .append(self.space())
-            .append(entity_name)
-            .append(self.space())
-            .append(self.kw("is"))
-            .append(decls_doc)
-            .append(self.hardline())
-            .append(self.kw_tok("begin", arch.begin_token))
-            .append(stmts_doc)
-            .append(self.hardline())
-            .append(self.kw_tok("end", arch.end_token))
-            .append(self.space())
-            .append(self.kw("architecture"))
-            .append(self.space())
-            .append(arch_name)
-            .append(self.punct(";"))
-            .append(end_trailing)
+            .append(self.ident(&arch.entity_name.item.item.name_utf8()));
+        self.unit_header(
+            &arch.context_clause,
+            arch.get_start_token(),
+            header,
+            Some(arch.is_token()),
+        )
+        .append(self.block_sections(self.declarations_section(&arch.decl).into_iter().collect()))
+        .append(self.break_kw("begin", Some(arch.begin_token)))
+        .append(self.format_concurrent_statements(&arch.statements))
+        .append(self.end_clause(Some(arch.end_token), &["architecture"], Some(name())))
     }
 
     // -------------------------------------------------------------------------
-    // Package declaration
+    // Packages
     // -------------------------------------------------------------------------
 
-    pub fn format_package(&self, pkg: &PackageDeclaration) -> Doc<'a> {
-        let context_doc = self.format_context_clause(&pkg.context_clause);
-        let name = self.ident(&pkg.ident.tree.item.name_utf8());
+    fn format_package(&self, pkg: &PackageDeclaration) -> Doc<'a> {
+        let name = || self.ident(&pkg.ident.tree.item.name_utf8());
+        let mut sections = Vec::new();
+        sections.extend(pkg.generic_clause.as_ref().map(|g| self.interface_clause("generic", g)));
+        sections.extend(self.declarations_section(&pkg.decl));
 
-        let generics_doc = if let Some(generics) = &pkg.generic_clause {
-            self.nest(
-                self.hardline()
-                    .append(self.kw("generic"))
-                    .append(self.space())
-                    .append(self.format_interface_list_semi(generics)),
+        let start = pkg.get_start_token();
+        let header = self.kw("package").append(self.space()).append(name());
+        self.unit_header(&pkg.context_clause, start, header, self.find_kind(start, "is", 3))
+            .append(self.block_sections(sections))
+            .append(self.end_clause(Some(pkg.end_token), &["package"], Some(name())))
+    }
+
+    fn format_package_body(&self, body: &PackageBody) -> Doc<'a> {
+        let name = || self.ident(&body.ident.tree.item.name_utf8());
+        let start = body.get_start_token();
+        let header = self.kws(&["package", "body"]).append(self.space()).append(name());
+        self.unit_header(&body.context_clause, start, header, self.find_kind(start, "is", 4))
+            .append(
+                self.block_sections(self.declarations_section(&body.decl).into_iter().collect()),
             )
-        } else {
-            self.nil()
-        };
-
-        let decls_doc = if pkg.decl.is_empty() {
-            self.nil()
-        } else {
-            self.nest(self.hardline().append(self.format_declarations(&pkg.decl)))
-        };
-
-        let end_trailing = self.trailing_comment(pkg.get_end_token());
-
-        context_doc
-            .append(self.kw("package"))
-            .append(self.space())
-            .append(name.clone())
-            .append(self.space())
-            .append(self.kw("is"))
-            .append(generics_doc)
-            .append(decls_doc)
-            .append(self.hardline())
-            .append(self.kw_tok("end", pkg.end_token))
-            .append(self.space())
-            .append(self.kw("package"))
-            .append(self.space())
-            .append(name)
-            .append(self.punct(";"))
-            .append(end_trailing)
-    }
-
-    // -------------------------------------------------------------------------
-    // Package body
-    // -------------------------------------------------------------------------
-
-    pub fn format_package_body(&self, body: &PackageBody) -> Doc<'a> {
-        let context_doc = self.format_context_clause(&body.context_clause);
-        let name = self.ident(&body.ident.tree.item.name_utf8());
-
-        let decls_doc = if body.decl.is_empty() {
-            self.nil()
-        } else {
-            self.nest(self.hardline().append(self.format_declarations(&body.decl)))
-        };
-
-        let end_trailing = self.trailing_comment(body.get_end_token());
-
-        context_doc
-            .append(self.kw("package"))
-            .append(self.space())
-            .append(self.kw("body"))
-            .append(self.space())
-            .append(name.clone())
-            .append(self.space())
-            .append(self.kw("is"))
-            .append(decls_doc)
-            .append(self.hardline())
-            .append(self.kw_tok("end", body.end_token))
-            .append(self.space())
-            .append(self.kw("package"))
-            .append(self.space())
-            .append(self.kw("body"))
-            .append(self.space())
-            .append(name)
-            .append(self.punct(";"))
-            .append(end_trailing)
+            .append(self.end_clause(Some(body.end_token), &["package", "body"], Some(name())))
     }
 
     // -------------------------------------------------------------------------
     // Context declaration
     // -------------------------------------------------------------------------
 
-    pub fn format_context(&self, ctx: &ContextDeclaration) -> Doc<'a> {
-        let name = self.ident(&ctx.ident.tree.item.name_utf8());
-        // ctx.items is ContextClause = Vec<ContextItem>; iterate directly
-        let items: Vec<Doc<'a>> =
-            ctx.items.iter().map(|item| self.format_context_item(item)).collect();
-
-        let body_doc = if items.is_empty() {
-            self.nil()
-        } else {
-            self.nest(self.hardline().append(self.join_hardline(items)))
-        };
-
-        self.kw("context")
-            .append(self.space())
-            .append(name.clone())
-            .append(self.space())
-            .append(self.kw("is"))
-            .append(body_doc)
-            .append(self.hardline())
-            .append(self.kw_tok("end", ctx.end_token))
-            .append(self.space())
-            .append(self.kw("context"))
-            .append(self.space())
-            .append(name)
-            .append(self.punct(";"))
+    fn format_context(&self, ctx: &ContextDeclaration) -> Doc<'a> {
+        let name = || self.ident(&ctx.ident.tree.item.name_utf8());
+        let items = ctx.items.first().zip(ctx.items.last()).map(|(first, last)| ListItem {
+            doc: self.format_context_items(&ctx.items),
+            start: first.get_start_token(),
+            end: last.get_end_token(),
+        });
+        let header = self.kw("context").append(self.space()).append(name());
+        self.unit_header(
+            &[],
+            ctx.get_start_token(),
+            header,
+            self.find_kind(ctx.ident.tree.token, "is", 1),
+        )
+        .append(self.block_sections(items.into_iter().collect()))
+        .append(self.end_clause(Some(ctx.end_token), &["context"], Some(name())))
     }
 
     // -------------------------------------------------------------------------
     // Configuration declaration
     // -------------------------------------------------------------------------
 
-    pub fn format_configuration(&self, config: &ConfigurationDeclaration) -> Doc<'a> {
-        let context_doc = self.format_context_clause(&config.context_clause);
-        let name = self.ident(&config.ident.tree.item.name_utf8());
-        let entity_name = self.format_name(&config.entity_name.item);
+    fn format_configuration(&self, config: &ConfigurationDeclaration) -> Doc<'a> {
+        let name = || self.ident(&config.ident.tree.item.name_utf8());
+        let mut sections = Vec::new();
+        sections.extend(self.declarations_section(&config.decl));
+        sections.extend(config.vunit_bind_inds.iter().map(|v| ListItem {
+            doc: self.format_vunit_binding_indication(v),
+            start: v.get_start_token(),
+            end: v.get_end_token(),
+        }));
+        sections.push(ListItem {
+            doc: self.format_block_configuration(&config.block_config),
+            start: config.block_config.get_start_token(),
+            end: config.block_config.get_end_token(),
+        });
 
-        let decls_doc = if config.decl.is_empty() {
-            self.nil()
-        } else {
-            let items: Vec<Doc<'a>> =
-                config.decl.iter().map(|d| self.format_declaration(d)).collect();
-            self.nest(self.hardline().append(self.join_hardline(items)))
-        };
-
-        let vunit_docs = if config.vunit_bind_inds.is_empty() {
-            self.nil()
-        } else {
-            let vunits: Vec<Doc<'a>> = config
-                .vunit_bind_inds
-                .iter()
-                .map(|v| {
-                    let names = self.format_name_list(&v.vunit_list);
-                    self.kw("use")
-                        .append(self.space())
-                        .append(self.kw("vunit"))
-                        .append(self.space())
-                        .append(names)
-                        .append(self.punct(";"))
-                })
-                .collect();
-            self.nest(self.hardline().append(self.join_hardline(vunits)))
-        };
-
-        let block_config_doc = self.format_block_configuration(&config.block_config);
-
-        context_doc
-            .append(self.kw("configuration"))
+        let header = self
+            .kw("configuration")
             .append(self.space())
-            .append(name.clone())
+            .append(name())
             .append(self.space())
             .append(self.kw("of"))
             .append(self.space())
-            .append(entity_name)
-            .append(self.space())
-            .append(self.kw("is"))
-            .append(decls_doc)
-            .append(vunit_docs)
-            .append(self.nest(self.hardline().append(block_config_doc)))
-            .append(self.hardline())
-            .append(self.kw_tok("end", config.end_token))
-            .append(self.space())
-            .append(self.kw("configuration"))
-            .append(self.space())
-            .append(name)
-            .append(self.punct(";"))
+            .append(self.format_name(&config.entity_name.item));
+        let is_token = self.find_kind(config.entity_name.get_end_token(), "is", 1);
+        self.unit_header(&config.context_clause, config.get_start_token(), header, is_token)
+            .append(self.block_sections(sections))
+            .append(self.end_clause(Some(config.end_token), &["configuration"], Some(name())))
     }
 
-    fn format_block_configuration(&self, block: &vhdl_lang::ast::BlockConfiguration) -> Doc<'a> {
-        // block_spec is WithTokenSpan<Name>; format as a name
-        let spec_doc = self.format_name(&block.block_spec.item);
-
-        let use_clauses: Vec<Doc<'a>> =
-            block.use_clauses.iter().map(|u| self.format_use_clause(u)).collect();
-        let use_doc = if use_clauses.is_empty() {
-            self.nil()
-        } else {
-            self.nest(self.hardline().append(self.join_hardline(use_clauses)))
-        };
-
-        let items: Vec<Doc<'a>> =
-            block.items.iter().map(|item| self.format_configuration_item(item)).collect();
-        let items_doc = if items.is_empty() {
-            self.nil()
-        } else {
-            self.nest(self.hardline().append(self.join_hardline(items)))
-        };
+    fn format_block_configuration(&self, block: &BlockConfiguration) -> Doc<'a> {
+        let mut sections: Vec<ListItem<'a>> = block
+            .use_clauses
+            .iter()
+            .map(|u| ListItem {
+                doc: self.format_use_clause(u),
+                start: u.get_start_token(),
+                end: u.get_end_token(),
+            })
+            .collect();
+        sections.extend(block.items.iter().map(|item| {
+            let (doc, start, end) = match item {
+                ConfigurationItem::Block(b) => {
+                    (self.format_block_configuration(b), b.get_start_token(), b.get_end_token())
+                }
+                ConfigurationItem::Component(c) => {
+                    (self.format_component_configuration(c), c.get_start_token(), c.get_end_token())
+                }
+            };
+            ListItem { doc, start, end }
+        }));
 
         self.kw("for")
             .append(self.space())
-            .append(spec_doc)
-            .append(use_doc)
-            .append(items_doc)
-            .append(self.hardline())
-            .append(self.kw("end"))
-            .append(self.space())
-            .append(self.kw("for"))
-            .append(self.punct(";"))
+            .append(self.format_name(&block.block_spec.item))
+            .append(self.trailing_comment(block.block_spec.get_end_token()))
+            .append(self.block_sections(sections))
+            .append(self.end_clause(
+                self.rfind_kind(block.get_end_token(), "end", 5),
+                &["for"],
+                None,
+            ))
     }
 
-    fn format_configuration_item(&self, item: &ConfigurationItem) -> Doc<'a> {
-        match item {
-            ConfigurationItem::Block(block) => self.format_block_configuration(block),
-            ConfigurationItem::Component(comp) => self.format_component_configuration(comp),
-        }
-    }
-
-    fn format_component_configuration(
-        &self,
-        comp: &vhdl_lang::ast::ComponentConfiguration,
-    ) -> Doc<'a> {
-        let spec = self.format_component_specification(&comp.spec);
-
-        let binding_doc = if let Some(binding) = &comp.bind_ind {
-            self.nest(self.hardline().append(self.format_binding_indication(binding)))
-        } else {
-            self.nil()
-        };
-
-        let vunit_docs = if comp.vunit_bind_inds.is_empty() {
-            self.nil()
-        } else {
-            let vunits: Vec<Doc<'a>> = comp
-                .vunit_bind_inds
-                .iter()
-                .map(|v| {
-                    let names = self.format_name_list(&v.vunit_list);
-                    self.kw("use")
-                        .append(self.space())
-                        .append(self.kw("vunit"))
-                        .append(self.space())
-                        .append(names)
-                        .append(self.punct(";"))
-                })
-                .collect();
-            self.nest(self.hardline().append(self.join_hardline(vunits)))
-        };
-
-        let block_config_doc = if let Some(block) = &comp.block_config {
-            self.nest(self.hardline().append(self.format_block_configuration(block)))
-        } else {
-            self.nil()
-        };
+    fn format_component_configuration(&self, comp: &ComponentConfiguration) -> Doc<'a> {
+        let mut sections = Vec::new();
+        sections.extend(comp.bind_ind.as_ref().map(|b| ListItem {
+            doc: self.format_binding_indication(b),
+            start: b.get_start_token(),
+            end: b.get_end_token(),
+        }));
+        sections.extend(comp.vunit_bind_inds.iter().map(|v| ListItem {
+            doc: self.format_vunit_binding_indication(v),
+            start: v.get_start_token(),
+            end: v.get_end_token(),
+        }));
+        sections.extend(comp.block_config.as_ref().map(|b| ListItem {
+            doc: self.format_block_configuration(b),
+            start: b.get_start_token(),
+            end: b.get_end_token(),
+        }));
 
         self.kw("for")
             .append(self.space())
-            .append(spec)
-            .append(binding_doc)
-            .append(vunit_docs)
-            .append(block_config_doc)
-            .append(self.hardline())
-            .append(self.kw("end"))
-            .append(self.space())
-            .append(self.kw("for"))
-            .append(self.punct(";"))
+            .append(self.format_component_specification(&comp.spec))
+            .append(self.block_sections(sections))
+            .append(self.end_clause(
+                self.rfind_kind(comp.get_end_token(), "end", 5),
+                &["for"],
+                None,
+            ))
     }
 }
