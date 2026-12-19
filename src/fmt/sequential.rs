@@ -10,7 +10,7 @@ use crate::fmt::{Doc, Formatter, ListItem, ListLayout};
 
 /// Unlabeled simple assignments of the same kind are aligned on `<=` / `:=`.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum AssignKind {
+enum AssignmentKind {
     Signal,
     Variable,
 }
@@ -30,29 +30,29 @@ impl<'a> Formatter<'a> {
         }
         self.indented(self.format_item_list(
             statements,
-            |s| (s.get_start_token(), s.get_end_token()),
-            Self::assign_kind,
-            |f, run| match run {
-                [single] => vec![f.format_labeled_sequential_statement(single)],
-                _ => f.format_aligned_assignments(run),
+            |statement| (statement.get_start_token(), statement.get_end_token()),
+            Self::assignment_kind,
+            |formatter, run| match run {
+                [single] => vec![formatter.format_labeled_sequential_statement(single)],
+                _ => formatter.format_aligned_assignments(run),
             },
         ))
     }
 
-    const fn assign_kind(stmt: &LabeledSequentialStatement) -> Option<AssignKind> {
-        if stmt.label.tree.is_some() {
+    const fn assignment_kind(statement: &LabeledSequentialStatement) -> Option<AssignmentKind> {
+        if statement.label.tree.is_some() {
             return None;
         }
-        match &stmt.statement.item {
-            SequentialStatement::SignalAssignment(a)
-                if matches!(a.rhs, AssignmentRightHand::Simple(_)) =>
+        match &statement.statement.item {
+            SequentialStatement::SignalAssignment(assignment)
+                if matches!(assignment.rhs, AssignmentRightHand::Simple(_)) =>
             {
-                Some(AssignKind::Signal)
+                Some(AssignmentKind::Signal)
             }
-            SequentialStatement::VariableAssignment(a)
-                if matches!(a.rhs, AssignmentRightHand::Simple(_)) =>
+            SequentialStatement::VariableAssignment(assignment)
+                if matches!(assignment.rhs, AssignmentRightHand::Simple(_)) =>
             {
-                Some(AssignKind::Variable)
+                Some(AssignmentKind::Variable)
             }
             _ => None,
         }
@@ -62,84 +62,96 @@ impl<'a> Formatter<'a> {
     fn format_aligned_assignments(&self, run: &[LabeledSequentialStatement]) -> Vec<Doc<'a>> {
         let targets: Vec<_> = run
             .iter()
-            .map(|s| match &s.statement.item {
-                SequentialStatement::SignalAssignment(a) => self.format_target(&a.target),
-                SequentialStatement::VariableAssignment(a) => self.format_target(&a.target),
+            .map(|statement| match &statement.statement.item {
+                SequentialStatement::SignalAssignment(assignment) => {
+                    self.format_target(&assignment.target)
+                }
+                SequentialStatement::VariableAssignment(assignment) => {
+                    self.format_target(&assignment.target)
+                }
                 _ => self.nil(),
             })
-            .map(|t| (self.doc_width(&t), t))
+            .map(|target| (self.doc_width(&target), target))
             .collect();
-        let max = targets.iter().map(|t| t.0).max().unwrap_or(0);
+        let target_width = targets.iter().map(|(width, _)| *width).max().unwrap_or(0);
         run.iter()
             .zip(targets)
-            .map(|(s, (w, target))| {
-                self.format_statement_with_target(&s.statement, target.append(self.pad(w, max)))
+            .map(|(statement, (width, target))| {
+                let target = target.append(self.pad(width, target_width));
+                self.format_statement_with_target(&statement.statement, target)
             })
             .collect()
     }
 
-    fn format_labeled_sequential_statement(&self, stmt: &LabeledSequentialStatement) -> Doc<'a> {
-        let label = stmt.label.tree.as_ref().map(|l| l.item.name_utf8());
-        self.opt(label.as_deref(), |l| self.ident(l).append(self.punct(": ")))
-            .append(self.format_sequential_statement(&stmt.statement, label.as_deref()))
+    fn format_labeled_sequential_statement(
+        &self,
+        statement: &LabeledSequentialStatement,
+    ) -> Doc<'a> {
+        let label = statement.label.tree.as_ref().map(|label| label.item.name_utf8());
+        self.optional(label.as_deref(), |label| self.identifier(label).append(self.symbol(": ")))
+            .append(self.format_sequential_statement(&statement.statement, label.as_deref()))
     }
 
     fn format_sequential_statement(
         &self,
-        stmt: &WithTokenSpan<SequentialStatement>,
+        statement: &WithTokenSpan<SequentialStatement>,
         label: Option<&str>,
     ) -> Doc<'a> {
-        match &stmt.item {
-            SequentialStatement::Wait(w) => self.format_wait_statement(w),
-            SequentialStatement::Assert(a) => self
-                .kw("assert")
+        match &statement.item {
+            SequentialStatement::Wait(wait) => self.format_wait_statement(wait),
+            SequentialStatement::Assert(assert) => self
+                .keyword("assert")
                 .append(self.space())
-                .append(self.format_assert(a))
-                .append(self.punct(";")),
-            SequentialStatement::Report(r) => self
-                .kw("report")
+                .append(self.format_assert(assert))
+                .append(self.symbol(";")),
+            SequentialStatement::Report(report) => self
+                .keyword("report")
                 .append(self.space())
-                .append(self.format_expression(r.report.as_ref()))
-                .append(self.format_severity(r.severity.as_ref()))
-                .append(self.punct(";")),
-            SequentialStatement::VariableAssignment(a) => {
-                self.format_statement_with_target(stmt, self.format_target(&a.target))
+                .append(self.format_expression(report.report.as_ref()))
+                .append(self.format_severity(report.severity.as_ref()))
+                .append(self.symbol(";")),
+            SequentialStatement::VariableAssignment(assignment) => {
+                self.format_statement_with_target(statement, self.format_target(&assignment.target))
             }
-            SequentialStatement::SignalAssignment(a) => {
-                self.format_statement_with_target(stmt, self.format_target(&a.target))
+            SequentialStatement::SignalAssignment(assignment) => {
+                self.format_statement_with_target(statement, self.format_target(&assignment.target))
             }
-            SequentialStatement::SignalForceAssignment(a) => {
-                self.format_statement_with_target(stmt, self.format_target(&a.target))
+            SequentialStatement::SignalForceAssignment(assignment) => {
+                self.format_statement_with_target(statement, self.format_target(&assignment.target))
             }
-            SequentialStatement::SignalReleaseAssignment(a) => self
-                .format_target(&a.target)
-                .append(self.punct(" <= "))
-                .append(self.kw("release"))
-                .append(self.force_mode(a.force_mode.as_ref()))
-                .append(self.punct(";")),
+            SequentialStatement::SignalReleaseAssignment(release) => self
+                .format_target(&release.target)
+                .append(self.symbol(" <= "))
+                .append(self.keyword("release"))
+                .append(self.force_mode(release.force_mode.as_ref()))
+                .append(self.symbol(";")),
             SequentialStatement::ProcedureCall(call) => {
-                self.format_call_or_indexed(&call.item).append(self.punct(";"))
+                self.format_call_or_indexed(&call.item).append(self.symbol(";"))
             }
-            SequentialStatement::If(s) => self.format_if_statement(s, stmt.get_end_token(), label),
-            SequentialStatement::Case(s) => self.format_case_statement(s, label),
-            SequentialStatement::Loop(s) => self.format_loop_statement(s, label),
-            SequentialStatement::Next(s) => self.format_loop_control(
+            SequentialStatement::If(if_statement) => {
+                self.format_if_statement(if_statement, statement.get_end_token(), label)
+            }
+            SequentialStatement::Case(case) => self.format_case_statement(case, label),
+            SequentialStatement::Loop(loop_statement) => {
+                self.format_loop_statement(loop_statement, label)
+            }
+            SequentialStatement::Next(next) => self.format_loop_control(
                 "next",
-                s.loop_label.as_ref().map(|l| l.item.item.name_utf8()).as_deref(),
-                s.condition.as_ref(),
+                next.loop_label.as_ref().map(|label| label.item.item.name_utf8()).as_deref(),
+                next.condition.as_ref(),
             ),
-            SequentialStatement::Exit(s) => self.format_loop_control(
+            SequentialStatement::Exit(exit) => self.format_loop_control(
                 "exit",
-                s.loop_label.as_ref().map(|l| l.item.item.name_utf8()).as_deref(),
-                s.condition.as_ref(),
+                exit.loop_label.as_ref().map(|label| label.item.item.name_utf8()).as_deref(),
+                exit.condition.as_ref(),
             ),
-            SequentialStatement::Return(r) => self
-                .kw("return")
-                .append(self.opt(r.expression.as_ref(), |e| {
-                    self.space().append(self.format_expression(e.as_ref()))
+            SequentialStatement::Return(return_statement) => self
+                .keyword("return")
+                .append(self.optional(return_statement.expression.as_ref(), |value| {
+                    self.space().append(self.format_expression(value.as_ref()))
                 }))
-                .append(self.punct(";")),
-            SequentialStatement::Null => self.kw("null").append(self.punct(";")),
+                .append(self.symbol(";")),
+            SequentialStatement::Null => self.keyword("null").append(self.symbol(";")),
         }
     }
 
@@ -147,36 +159,41 @@ impl<'a> Formatter<'a> {
     /// (possibly padded) target.
     fn format_statement_with_target(
         &self,
-        stmt: &WithTokenSpan<SequentialStatement>,
+        statement: &WithTokenSpan<SequentialStatement>,
         target: Doc<'a>,
     ) -> Doc<'a> {
-        match &stmt.item {
-            SequentialStatement::VariableAssignment(a) => {
-                let op = (self.punct(":="), a.target.get_end_token() + 1);
-                self.format_assignment(target, op, &a.rhs, |f, e| f.format_expression(e.as_ref()))
+        let format_expression = |formatter: &Self, value: &WithTokenSpan<Expression>| {
+            formatter.format_expression(value.as_ref())
+        };
+        match &statement.item {
+            SequentialStatement::VariableAssignment(assignment) => {
+                let operator = (self.symbol(":="), assignment.target.get_end_token() + 1);
+                self.format_assignment(target, operator, &assignment.rhs, format_expression)
             }
-            SequentialStatement::SignalAssignment(a) => {
-                let op = self.punct("<=").append(self.opt(a.delay_mechanism.as_ref(), |d| {
-                    self.space().append(self.format_delay_mechanism(d))
-                }));
-                let op = (op, a.target.get_end_token() + 1);
-                self.format_assignment(target, op, &a.rhs, Self::format_waveform)
+            SequentialStatement::SignalAssignment(assignment) => {
+                let operator = self.symbol("<=").append(
+                    self.optional(assignment.delay_mechanism.as_ref(), |delay| {
+                        self.space().append(self.format_delay_mechanism(delay))
+                    }),
+                );
+                let operator = (operator, assignment.target.get_end_token() + 1);
+                self.format_assignment(target, operator, &assignment.rhs, Self::format_waveform)
             }
-            SequentialStatement::SignalForceAssignment(a) => {
-                let op = self
-                    .punct("<= ")
-                    .append(self.kw("force"))
-                    .append(self.force_mode(a.force_mode.as_ref()));
-                let op = (op, a.target.get_end_token() + 1);
-                self.format_assignment(target, op, &a.rhs, |f, e| f.format_expression(e.as_ref()))
+            SequentialStatement::SignalForceAssignment(assignment) => {
+                let operator = self
+                    .symbol("<= ")
+                    .append(self.keyword("force"))
+                    .append(self.force_mode(assignment.force_mode.as_ref()));
+                let operator = (operator, assignment.target.get_end_token() + 1);
+                self.format_assignment(target, operator, &assignment.rhs, format_expression)
             }
             _ => self.nil(),
         }
     }
 
     fn force_mode(&self, mode: Option<&ForceMode>) -> Doc<'a> {
-        self.opt(mode, |m| {
-            self.space().append(self.kw(match m {
+        self.optional(mode, |mode| {
+            self.space().append(self.keyword(match mode {
                 ForceMode::In => "in",
                 ForceMode::Out => "out",
             }))
@@ -187,106 +204,121 @@ impl<'a> Formatter<'a> {
     // Assignments (shared with concurrent signal assignments)
     // -------------------------------------------------------------------------
 
-    /// `target op rhs;`, or `with e select target op alternatives;` for a
-    /// selected right-hand side.
-    /// `target op rhs;`, where `op_tok` is the operator's (first) token.
+    /// `target operator rhs;`, or `with e select target operator
+    /// alternatives;` for a selected right-hand side.  `operator_token` is
+    /// the operator's (first) token.
     pub fn format_assignment<T, F>(
         &self,
         target: Doc<'a>,
-        (op, op_tok): (Doc<'a>, TokenId),
+        (operator, operator_token): (Doc<'a>, TokenId),
         rhs: &AssignmentRightHand<T>,
-        value: F,
+        format_value: F,
     ) -> Doc<'a>
     where
         F: Fn(&Self, &T) -> Doc<'a>,
     {
         let doc = match rhs {
-            AssignmentRightHand::Simple(v) => target
+            AssignmentRightHand::Simple(value) => target
                 .append(self.space())
-                .append(op)
-                .append(self.after_token(op_tok, || value(self, v))),
-            AssignmentRightHand::Conditional(conds) => target
+                .append(operator)
+                .append(self.after_token(operator_token, || format_value(self, value))),
+            AssignmentRightHand::Conditional(conditionals) => target
                 .append(self.space())
-                .append(op)
-                .append(self.after_token(op_tok, || self.format_conditionals(conds, &value))),
-            AssignmentRightHand::Selected(sel) => {
-                let items: Vec<ListItem<'a>> = sel
+                .append(operator)
+                .append(self.after_token(operator_token, || {
+                    self.format_conditionals(conditionals, &format_value)
+                })),
+            AssignmentRightHand::Selected(selection) => {
+                let items: Vec<ListItem<'a>> = selection
                     .alternatives
                     .iter()
-                    .map(|alt| ListItem {
-                        doc: value(self, &alt.item)
+                    .map(|alternative| {
+                        let doc = format_value(self, &alternative.item)
                             .append(self.space())
-                            .append(self.kw("when"))
+                            .append(self.keyword("when"))
                             .append(self.space())
-                            .append(self.format_choices(&alt.choices)),
-                        start: alt.get_start_token(),
-                        end: alt.get_end_token(),
+                            .append(self.format_choices(&alternative.choices));
+                        ListItem::for_node(alternative, doc)
                     })
                     .collect();
-                let seps: Vec<_> = sel.alternatives.iter().map(|a| a.get_end_token() + 1).collect();
-                let alternatives = self.separated_list(items, &seps, ",", None, ListLayout::Break);
+                let separators: Vec<_> = selection
+                    .alternatives
+                    .iter()
+                    .map(|alternative| alternative.get_end_token() + 1)
+                    .collect();
+                let alternatives =
+                    self.separated_list(items, &separators, ",", None, ListLayout::Break);
                 // Comments between `select` and the first alternative go to
                 // the end of the `with` line.
-                let select_tok = sel.expression.get_end_token() + 1;
-                let select_end =
-                    sel.alternatives.first().map_or(select_tok, |a| a.get_start_token() - 1);
-                self.kw("with")
+                let select_token = selection.expression.get_end_token() + 1;
+                let header_end = selection
+                    .alternatives
+                    .first()
+                    .map_or(select_token, |alternative| alternative.get_start_token() - 1);
+                self.keyword("with")
                     .append(self.space())
-                    .append(self.format_expression(sel.expression.as_ref()))
+                    .append(self.format_expression(selection.expression.as_ref()))
                     .append(self.space())
-                    .append(self.kw("select"))
-                    .append(if sel.is_matching { self.punct("?") } else { self.nil() })
+                    .append(self.keyword("select"))
+                    .append(if selection.is_matching { self.symbol("?") } else { self.nil() })
                     .append(self.space())
                     .append(target)
                     .append(self.space())
-                    .append(op)
-                    .append(self.trailing_comments_in_span(select_tok, select_end))
+                    .append(operator)
+                    .append(self.trailing_comments_in_span(select_token, header_end))
                     .append(self.indented(alternatives))
             }
         };
-        doc.append(self.punct(";"))
+        doc.append(self.symbol(";"))
     }
 
     /// `a when c1 else b when c2 else c`, aligned under the first value when
     /// it does not fit on one line.
-    pub fn format_conditionals<T, F>(&self, conds: &Conditionals<T>, value: &F) -> Doc<'a>
+    pub fn format_conditionals<T, F>(
+        &self,
+        conditionals: &Conditionals<T>,
+        format_value: &F,
+    ) -> Doc<'a>
     where
         F: Fn(&Self, &T) -> Doc<'a>,
     {
         // `a when c else b`: `b` stays on the `else` line when it fits, even
         // if the condition is broken.
-        if let ([cond], Some((item, _))) = (conds.conditionals.as_slice(), &conds.else_item) {
-            let else_tok = cond.condition.get_end_token() + 1;
-            if !self.has_trailing_comment(else_tok) {
-                return value(self, &cond.item)
+        if let ([conditional], Some((else_value, _))) =
+            (conditionals.conditionals.as_slice(), &conditionals.else_item)
+        {
+            let else_token = conditional.condition.get_end_token() + 1;
+            if !self.has_trailing_comment(else_token) {
+                return format_value(self, &conditional.item)
                     .append(self.space())
-                    .append(self.kw("when"))
+                    .append(self.keyword("when"))
                     .append(self.space())
-                    .append(self.format_expression(cond.condition.as_ref()))
+                    .append(self.format_expression(conditional.condition.as_ref()))
                     .append(self.space())
-                    .append(self.kw("else"))
-                    .append(self.line().append(value(self, item)).group())
+                    .append(self.keyword("else"))
+                    .append(self.line().append(format_value(self, else_value)).group())
                     .align();
             }
         }
+        let count = conditionals.conditionals.len();
         let mut doc = self.nil();
-        for (i, cond) in conds.conditionals.iter().enumerate() {
+        for (position, conditional) in conditionals.conditionals.iter().enumerate() {
             doc = doc
-                .append(value(self, &cond.item))
+                .append(format_value(self, &conditional.item))
                 .append(self.space())
-                .append(self.kw("when"))
+                .append(self.keyword("when"))
                 .append(self.space())
-                .append(self.format_expression(cond.condition.as_ref()));
-            let else_tok = cond.condition.get_end_token() + 1;
-            if i + 1 < conds.conditionals.len() || conds.else_item.is_some() {
+                .append(self.format_expression(conditional.condition.as_ref()));
+            if position + 1 < count || conditionals.else_item.is_some() {
+                let else_token = conditional.condition.get_end_token() + 1;
                 doc = doc
                     .append(self.space())
-                    .append(self.kw("else"))
-                    .append(self.trailing_then(else_tok, self.line()));
+                    .append(self.keyword("else"))
+                    .append(self.trailing_comment_or(else_token, self.line()));
             }
         }
-        if let Some((item, _)) = &conds.else_item {
-            doc = doc.append(value(self, item));
+        if let Some((else_value, _)) = &conditionals.else_item {
+            doc = doc.append(format_value(self, else_value));
         }
         doc.align().group()
     }
@@ -294,111 +326,114 @@ impl<'a> Formatter<'a> {
     pub fn format_target(&self, target: &WithTokenSpan<Target>) -> Doc<'a> {
         match &target.item {
             Target::Name(name) => self.format_name(name),
-            Target::Aggregate(assocs) => {
-                let items = assocs.iter().map(|a| self.format_element_association(a));
-                self.parens(self.intersperse(items, self.text(", ")))
+            Target::Aggregate(associations) => {
+                let items = associations
+                    .iter()
+                    .map(|association| self.format_element_association(association));
+                self.parens(self.intersperse(items, self.symbol(", ")))
             }
         }
     }
 
     pub fn format_delay_mechanism(&self, delay: &WithTokenSpan<DelayMechanism>) -> Doc<'a> {
         match &delay.item {
-            DelayMechanism::Transport => self.kw("transport"),
-            DelayMechanism::Inertial { reject: None } => self.kw("inertial"),
-            DelayMechanism::Inertial { reject: Some(expr) } => self
-                .kw("reject")
+            DelayMechanism::Transport => self.keyword("transport"),
+            DelayMechanism::Inertial { reject: None } => self.keyword("inertial"),
+            DelayMechanism::Inertial {
+                reject: Some(reject),
+            } => self
+                .keyword("reject")
                 .append(self.space())
-                .append(self.format_expression(expr.as_ref()))
+                .append(self.format_expression(reject.as_ref()))
                 .append(self.space())
-                .append(self.kw("inertial")),
+                .append(self.keyword("inertial")),
         }
     }
 
     #[must_use]
     pub fn format_waveform(&self, waveform: &Waveform) -> Doc<'a> {
         let Waveform::Elements(elements) = waveform else {
-            return self.kw("unaffected");
+            return self.keyword("unaffected");
         };
         let items = elements
             .iter()
-            .map(|e| ListItem {
-                doc: self.format_waveform_element(e),
-                start: e.get_start_token(),
-                end: e.get_end_token(),
-            })
+            .map(|element| ListItem::for_node(element, self.format_waveform_element(element)))
             .collect();
-        let seps: Vec<TokenId> = elements.iter().map(|e| e.get_end_token() + 1).collect();
-        self.separated_list(items, &seps, ",", None, ListLayout::Fit)
+        let separators: Vec<TokenId> =
+            elements.iter().map(|element| element.get_end_token() + 1).collect();
+        self.separated_list(items, &separators, ",", None, ListLayout::Fit)
     }
 
-    fn format_waveform_element(&self, elem: &WaveformElement) -> Doc<'a> {
-        self.format_expression(elem.value.as_ref())
-            .append(self.opt(elem.after.as_ref(), |after| {
+    fn format_waveform_element(&self, element: &WaveformElement) -> Doc<'a> {
+        self.format_expression(element.value.as_ref()).append(self.optional(
+            element.after.as_ref(),
+            |after| {
                 self.space()
-                    .append(self.kw("after"))
+                    .append(self.keyword("after"))
                     .append(self.space())
                     .append(self.format_expression(after.as_ref()))
-            }))
+            },
+        ))
     }
 
     // -------------------------------------------------------------------------
     // Wait / assert / report / next / exit
     // -------------------------------------------------------------------------
 
-    fn format_wait_statement(&self, stmt: &WaitStatement) -> Doc<'a> {
-        let clause = |kw: &str, doc: Doc<'a>| {
-            self.space().append(self.kw(kw)).append(self.space()).append(doc)
+    fn format_wait_statement(&self, statement: &WaitStatement) -> Doc<'a> {
+        let clause = |keyword: &'static str, doc: Doc<'a>| {
+            self.space().append(self.keyword(keyword)).append(self.space()).append(doc)
         };
-        self.kw("wait")
-            .append(self.opt(stmt.sensitivity_clause.as_ref(), |names| {
+        self.keyword("wait")
+            .append(self.optional(statement.sensitivity_clause.as_ref(), |names| {
                 clause("on", self.format_name_list(names))
             }))
-            .append(self.opt(stmt.condition_clause.as_ref(), |c| {
-                clause("until", self.format_expression(c.as_ref()))
+            .append(self.optional(statement.condition_clause.as_ref(), |condition| {
+                clause("until", self.format_expression(condition.as_ref()))
             }))
-            .append(self.opt(stmt.timeout_clause.as_ref(), |t| {
-                clause("for", self.format_expression(t.as_ref()))
+            .append(self.optional(statement.timeout_clause.as_ref(), |timeout| {
+                clause("for", self.format_expression(timeout.as_ref()))
             }))
-            .append(self.punct(";"))
+            .append(self.symbol(";"))
     }
 
     /// `condition [report expr] [severity expr]`.
-    pub fn format_assert(&self, stmt: &AssertStatement) -> Doc<'a> {
-        self.format_expression(stmt.condition.as_ref())
-            .append(self.opt(stmt.report.as_ref(), |r| {
+    pub fn format_assert(&self, statement: &AssertStatement) -> Doc<'a> {
+        self.format_expression(statement.condition.as_ref())
+            .append(self.optional(statement.report.as_ref(), |report| {
                 self.space()
-                    .append(self.kw("report"))
+                    .append(self.keyword("report"))
                     .append(self.space())
-                    .append(self.format_expression(r.as_ref()))
+                    .append(self.format_expression(report.as_ref()))
             }))
-            .append(self.format_severity(stmt.severity.as_ref()))
+            .append(self.format_severity(statement.severity.as_ref()))
     }
 
     fn format_severity(&self, severity: Option<&WithTokenSpan<Expression>>) -> Doc<'a> {
-        self.opt(severity, |s| {
+        self.optional(severity, |severity| {
             self.space()
-                .append(self.kw("severity"))
+                .append(self.keyword("severity"))
                 .append(self.space())
-                .append(self.format_expression(s.as_ref()))
+                .append(self.format_expression(severity.as_ref()))
         })
     }
 
     /// `next` / `exit` `[label] [when condition];`.
     fn format_loop_control(
         &self,
-        kw: &str,
+        keyword: &'static str,
         label: Option<&str>,
         condition: Option<&WithTokenSpan<Expression>>,
     ) -> Doc<'a> {
-        self.kw(kw)
+        self.keyword(keyword)
             .append(self.end_label(label))
-            .append(self.opt(condition, |c| {
+            .append(self.optional(condition, |condition| {
                 self.space()
-                    .append(self.kw("when"))
+                    .append(self.keyword("when"))
                     .append(self.space())
-                    .append(self.format_expression(c.as_ref()))
+                    .append(self.format_expression(condition.as_ref()))
             }))
-            .append(self.punct(";"))
+            .append(self.symbol(";"))
     }
 
     // -------------------------------------------------------------------------
@@ -415,44 +450,44 @@ impl<'a> Formatter<'a> {
     /// first operand) and `then` moves to its own line.
     fn format_if_statement(
         &self,
-        stmt: &IfStatement,
-        last: TokenId,
+        statement: &IfStatement,
+        last_token: TokenId,
         label: Option<&str>,
     ) -> Doc<'a> {
         let mut doc = self.nil();
-        for (i, cond) in stmt.conds.conditionals.iter().enumerate() {
-            let cond_start = cond.condition.get_start_token();
-            let then_tok = cond.condition.get_end_token() + 1;
-            let head = if i == 0 {
-                self.kw("if")
+        for (position, conditional) in statement.conds.conditionals.iter().enumerate() {
+            let condition_start = conditional.condition.get_start_token();
+            let then_token = conditional.condition.get_end_token() + 1;
+            let head = if position == 0 {
+                self.keyword("if")
             } else {
-                self.break_kw("elsif", self.prev_token(cond_start))
+                self.break_keyword("elsif", self.previous_token(condition_start))
             };
-            let cond_then = self
-                .format_expression(cond.condition.as_ref())
+            let condition_then = self
+                .format_expression(conditional.condition.as_ref())
                 .align()
                 .group()
                 .append(self.line())
-                .append(self.kw("then"))
+                .append(self.keyword("then"))
                 .group();
             doc = doc
                 .append(head)
                 .append(self.space())
-                .append(cond_then)
+                .append(condition_then)
                 // Also a comment after the condition (`then` on the next
                 // line).
-                .append(self.trailing_comments_in_span(then_tok - 1, then_tok))
-                .append(self.format_sequential_statements(&cond.item));
+                .append(self.trailing_comments_in_span(then_token - 1, then_token))
+                .append(self.format_sequential_statements(&conditional.item));
         }
-        if let Some((stmts, else_tok)) = &stmt.conds.else_item {
+        if let Some((statements, else_token)) = &statement.conds.else_item {
             doc = doc
-                .append(self.break_kw("else", Some(*else_tok)))
-                .append(self.format_sequential_statements(stmts));
+                .append(self.break_keyword("else", Some(*else_token)))
+                .append(self.format_sequential_statements(statements));
         }
         doc.append(self.end_clause(
-            self.rfind_kind(last, "end", 5),
+            self.rfind_kind(last_token, "end", 5),
             &["if"],
-            label.map(|l| self.ident(l)),
+            label.map(|label| self.identifier(label)),
         ))
     }
 
@@ -460,77 +495,85 @@ impl<'a> Formatter<'a> {
     // Case statement
     // -------------------------------------------------------------------------
 
-    fn format_case_statement(&self, stmt: &CaseStatement, label: Option<&str>) -> Doc<'a> {
-        let matching = || if stmt.is_matching { self.punct("?") } else { self.nil() };
+    fn format_case_statement(&self, statement: &CaseStatement, label: Option<&str>) -> Doc<'a> {
+        let matching = || if statement.is_matching { self.symbol("?") } else { self.nil() };
 
         // `when <choices> =>`, with `=>` aligned when every alternative is a
         // single statement that goes on the same line.
-        let rows: Vec<_> = stmt
+        let rows: Vec<_> = statement
             .alternatives
             .iter()
-            .map(|alt| {
-                let choices = self.format_choices(&alt.choices);
+            .map(|alternative| {
+                let choices = self.format_choices(&alternative.choices);
+                let choices_width = self.doc_width(&choices);
                 // Long or commented choice lists go on lines of their own.
-                let simple_choices =
-                    alt.choices.first().zip(alt.choices.last()).is_some_and(|(first, last)| {
+                let simple_choices = alternative
+                    .choices
+                    .first()
+                    .zip(alternative.choices.last())
+                    .is_some_and(|(first, last)| {
                         !self
                             .has_comments_in_span(first.get_start_token(), last.get_end_token() + 1)
-                    }) && self.doc_width(&choices) <= self.config.line_length / 2;
-                let one_liner = alt.item.len() == 1
+                    })
+                    && choices_width <= self.config.line_length / 2;
+                let one_liner = alternative.item.len() == 1
                     && simple_choices
-                    && !self.has_leading_comments(alt.item[0].get_start_token());
-                (self.doc_width(&choices), choices, alt, one_liner)
+                    && !self.has_leading_comments(alternative.item[0].get_start_token());
+                (choices_width, choices, alternative, one_liner)
             })
             .collect();
-        let all_one_liners = rows.iter().all(|r| r.3);
-        let max = if all_one_liners { rows.iter().map(|r| r.0).max().unwrap_or(0) } else { 0 };
+        let all_one_liners = rows.iter().all(|row| row.3);
+        let choices_column =
+            if all_one_liners { rows.iter().map(|row| row.0).max().unwrap_or(0) } else { 0 };
 
         let alternatives: Vec<ListItem<'a>> = rows
             .into_iter()
-            .map(|(w, choices, alt, one_liner)| {
-                let arrow = alt.choices.last().map(|c| c.get_end_token() + 1);
+            .map(|(choices_width, choices, alternative, one_liner)| {
+                let arrow = alternative.choices.last().map(|choice| choice.get_end_token() + 1);
                 let head = self
-                    .kw("when")
+                    .keyword("when")
                     .append(self.space())
                     .append(choices)
-                    .append(self.pad(w, max))
-                    .append(self.punct(" =>"));
-                let doc = if one_liner && !arrow.is_some_and(|t| self.has_trailing_comment(t)) {
-                    let stmt = &alt.item[0];
-                    let body = self.format_labeled_sequential_statement(stmt);
-                    self.attach_leftovers(
-                        head.append(self.nest(self.line().append(body))).group(),
-                        stmt.get_start_token(),
-                        stmt.get_end_token(),
+                    .append(self.pad(choices_width, choices_column))
+                    .append(self.symbol(" =>"));
+                let arrow_comment = arrow.is_some_and(|token| self.has_trailing_comment(token));
+                let doc = if one_liner && !arrow_comment {
+                    let body = &alternative.item[0];
+                    self.with_leftover_comments(
+                        body,
+                        head.append(self.nest(
+                            self.line().append(self.format_labeled_sequential_statement(body)),
+                        ))
+                        .group(),
                     )
                 } else {
-                    head.append(self.opt(arrow, |t| self.trailing_comment(t)))
-                        .append(self.format_sequential_statements(&alt.item))
+                    head.append(self.optional(arrow, |token| self.trailing_comment(token)))
+                        .append(self.format_sequential_statements(&alternative.item))
                 };
                 ListItem {
                     doc,
-                    start: self.when_token(alt.get_start_token()),
-                    end: alt.get_end_token(),
+                    start: self.when_token(alternative.get_start_token()),
+                    end: alternative.get_end_token(),
                 }
             })
             .collect();
 
-        let is_tok = stmt.expression.get_end_token() + 1;
-        self.kw("case")
+        let is_token = statement.expression.get_end_token() + 1;
+        self.keyword("case")
             .append(matching())
             .append(self.space())
-            .append(self.format_expression(stmt.expression.as_ref()))
+            .append(self.format_expression(statement.expression.as_ref()))
             .append(self.space())
-            .append(self.kw("is"))
-            .append(self.trailing_comment(is_tok))
+            .append(self.keyword("is"))
+            .append(self.trailing_comment(is_token))
             .append(self.block_sections(alternatives))
             .append(
-                self.break_kw("end", Some(stmt.end_token))
+                self.break_keyword("end", Some(statement.end_token))
                     .append(self.space())
-                    .append(self.kw("case"))
+                    .append(self.keyword("case"))
                     .append(matching())
                     .append(self.end_label(label))
-                    .append(self.punct(";")),
+                    .append(self.symbol(";")),
             )
     }
 
@@ -538,28 +581,32 @@ impl<'a> Formatter<'a> {
     // Loop statement
     // -------------------------------------------------------------------------
 
-    fn format_loop_statement(&self, stmt: &LoopStatement, label: Option<&str>) -> Doc<'a> {
-        let scheme = self.opt(stmt.iteration_scheme.as_ref(), |scheme| {
+    fn format_loop_statement(&self, statement: &LoopStatement, label: Option<&str>) -> Doc<'a> {
+        let scheme = self.optional(statement.iteration_scheme.as_ref(), |scheme| {
             match scheme {
-                IterationScheme::While(cond) => self
-                    .kw("while")
+                IterationScheme::While(condition) => self
+                    .keyword("while")
                     .append(self.space())
-                    .append(self.format_expression(cond.as_ref())),
-                IterationScheme::For(ident, range) => self
-                    .kw("for")
+                    .append(self.format_expression(condition.as_ref())),
+                IterationScheme::For(index, range) => self
+                    .keyword("for")
                     .append(self.space())
-                    .append(self.ident(&ident.tree.item.name_utf8()))
+                    .append(self.declared_identifier(index))
                     .append(self.space())
-                    .append(self.kw("in"))
+                    .append(self.keyword("in"))
                     .append(self.space())
                     .append(self.format_discrete_range(range)),
             }
             .append(self.space())
         });
         scheme
-            .append(self.kw("loop"))
-            .append(self.trailing_comment(stmt.loop_token))
-            .append(self.format_sequential_statements(&stmt.statements))
-            .append(self.end_clause(Some(stmt.end_token), &["loop"], label.map(|l| self.ident(l))))
+            .append(self.keyword("loop"))
+            .append(self.trailing_comment(statement.loop_token))
+            .append(self.format_sequential_statements(&statement.statements))
+            .append(self.end_clause(
+                Some(statement.end_token),
+                &["loop"],
+                label.map(|label| self.identifier(label)),
+            ))
     }
 }

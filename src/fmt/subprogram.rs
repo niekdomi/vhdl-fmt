@@ -5,69 +5,82 @@ use vhdl_lang::ast::{
     SubprogramInstantiation, SubprogramKind, SubprogramSpecification,
 };
 
-use crate::fmt::{Doc, Formatter, ListItem};
+use crate::fmt::{Doc, Formatter};
 
 impl<'a> Formatter<'a> {
-    pub fn format_subprogram_declaration(&self, decl: &SubprogramDeclaration) -> Doc<'a> {
-        self.format_subprogram_specification(&decl.specification)
-            .append(self.punct(";"))
+    pub fn format_subprogram_declaration(&self, declaration: &SubprogramDeclaration) -> Doc<'a> {
+        self.format_subprogram_specification(&declaration.specification)
+            .append(self.symbol(";"))
     }
 
     /// `[pure|impure] function name [generic …] [parameter] (…) return t` or
     /// `procedure name [generic …] [parameter] (…)`.
-    pub fn format_subprogram_specification(&self, spec: &SubprogramSpecification) -> Doc<'a> {
-        let (designator, header, params) = match spec {
-            SubprogramSpecification::Procedure(p) => (&p.designator, &p.header, &p.parameter_list),
-            SubprogramSpecification::Function(f) => (&f.designator, &f.header, &f.parameter_list),
-        };
-        let keyword = match spec {
-            SubprogramSpecification::Procedure(_) => self.kw("procedure"),
-            SubprogramSpecification::Function(_) => {
+    pub fn format_subprogram_specification(
+        &self,
+        specification: &SubprogramSpecification,
+    ) -> Doc<'a> {
+        let (keyword, designator, header, parameters, return_type) = match specification {
+            SubprogramSpecification::Procedure(procedure) => (
+                self.keyword("procedure"),
+                &procedure.designator,
+                &procedure.header,
+                &procedure.parameter_list,
+                self.nil(),
+            ),
+            SubprogramSpecification::Function(function) => {
                 // `vhdl_lang` reports plain `function` as pure; only print
                 // the purity keyword that was actually written.
-                let purity = self
-                    .prev_token(designator.tree.token)
-                    .and_then(|function| self.prev_token(function))
-                    .filter(|t| self.is_kind(*t, "pure") || self.is_kind(*t, "impure"))
-                    .and_then(|t| self.source_text(t))
-                    .map(|word| self.kw(&word.to_lowercase()).append(self.space()));
-                self.opt(purity, |p| p).append(self.kw("function"))
+                let purity_token = self
+                    .previous_token(function.designator.tree.token)
+                    .and_then(|function_token| self.previous_token(function_token));
+                let purity = ["pure", "impure"]
+                    .into_iter()
+                    .find(|purity| purity_token.is_some_and(|token| self.is_kind(token, purity)));
+                let keyword = self
+                    .optional(purity, |purity| self.keyword(purity).append(self.space()))
+                    .append(self.keyword("function"));
+                let return_type = self
+                    .space()
+                    .append(self.keyword("return"))
+                    .append(self.space())
+                    .append(self.format_name(&function.return_type.item));
+                (
+                    keyword,
+                    &function.designator,
+                    &function.header,
+                    &function.parameter_list,
+                    return_type,
+                )
             }
-        };
-        let return_type = match spec {
-            SubprogramSpecification::Function(f) => self
-                .space()
-                .append(self.kw("return"))
-                .append(self.space())
-                .append(self.format_name(&f.return_type.item)),
-            SubprogramSpecification::Procedure(_) => self.nil(),
         };
         keyword
             .append(self.space())
             .append(self.subprogram_designator(&designator.tree.item))
-            .append(self.opt(header.as_ref(), |h| self.format_subprogram_header(h)))
-            .append(
-                self.opt(params.as_ref(), |p| self.space().append(self.format_parameter_list(p))),
-            )
+            .append(self.optional(header.as_ref(), |header| self.format_subprogram_header(header)))
+            .append(self.optional(parameters.as_ref(), |parameters| {
+                self.space().append(self.format_parameter_list(parameters))
+            }))
             .append(return_type)
     }
 
     /// A parameter list, with the VHDL-2019 `parameter` keyword if written.
-    fn format_parameter_list(&self, params: &InterfaceList) -> Doc<'a> {
+    fn format_parameter_list(&self, parameters: &InterfaceList) -> Doc<'a> {
         // `vhdl_lang` starts the list's span at the keyword.
-        let keyword = self
-            .is_kind(params.get_start_token(), "parameter")
-            .then(|| self.kw("parameter").append(self.space()));
-        self.opt(keyword, |k| k).append(self.format_interface_list(params))
+        let keyword = if self.is_kind(parameters.get_start_token(), "parameter") {
+            self.keyword("parameter").append(self.space())
+        } else {
+            self.nil()
+        };
+        keyword.append(self.format_interface_list(parameters))
     }
 
     /// `generic (…) [generic map (…)]` of an uninstantiated subprogram.
     fn format_subprogram_header(&self, header: &SubprogramHeader) -> Doc<'a> {
         self.indented(
-            self.kw("generic")
+            self.keyword("generic")
                 .append(self.space())
                 .append(self.format_interface_list(&header.generic_list))
-                .append(self.opt(header.map_aspect.as_ref(), |map| {
+                .append(self.optional(header.map_aspect.as_ref(), |map| {
                     self.space().append(self.format_named_map_aspect("generic", map))
                 })),
         )
@@ -75,67 +88,65 @@ impl<'a> Formatter<'a> {
 
     pub fn format_subprogram_body(&self, body: &SubprogramBody) -> Doc<'a> {
         let (keyword, name) = match &body.specification {
-            SubprogramSpecification::Procedure(p) => {
-                ("procedure", self.subprogram_designator(&p.designator.tree.item))
+            SubprogramSpecification::Procedure(procedure) => {
+                ("procedure", self.subprogram_designator(&procedure.designator.tree.item))
             }
-            SubprogramSpecification::Function(f) => {
-                ("function", self.subprogram_designator(&f.designator.tree.item))
+            SubprogramSpecification::Function(function) => {
+                ("function", self.subprogram_designator(&function.designator.tree.item))
             }
         };
         let is_token = self.find_kind(body.specification.get_end_token(), "is", 1);
-        let decls =
-            body.declarations
-                .first()
-                .zip(body.declarations.last())
-                .map(|(first, last)| ListItem {
-                    doc: self.format_declarations(&body.declarations),
-                    start: first.get_start_token(),
-                    end: last.get_end_token(),
-                });
         self.format_subprogram_specification(&body.specification)
             .append(self.space())
-            .append(self.kw("is"))
-            .append(self.opt(is_token, |t| self.trailing_comment(t)))
-            .append(self.block_sections(decls.into_iter().collect()))
-            .append(self.break_kw("begin", Some(body.begin_token)))
+            .append(self.keyword("is"))
+            .append(self.optional(is_token, |token| self.trailing_comment(token)))
+            .append(self.block_sections(self.declaration_sections(&body.declarations)))
+            .append(self.break_keyword("begin", Some(body.begin_token)))
             .append(self.format_sequential_statements(&body.statements))
             .append(self.end_clause(Some(body.end_token), &[keyword], Some(name)))
     }
 
     /// `[t1, t2 return t3]`.
-    pub fn format_signature(&self, sig: &WithTokenSpan<Signature>) -> Doc<'a> {
-        let (params, return_type) = match &sig.item {
-            Signature::Function(params, ret) => (params, Some(ret)),
-            Signature::Procedure(params) => (params, None),
+    pub fn format_signature(&self, signature: &WithTokenSpan<Signature>) -> Doc<'a> {
+        let (parameters, return_type) = match &signature.item {
+            Signature::Function(parameters, return_type) => (parameters, Some(return_type)),
+            Signature::Procedure(parameters) => (parameters, None),
         };
-        let has_params = !params.is_empty();
-        let params =
-            self.intersperse(params.iter().map(|p| self.format_name(&p.item)), self.text(", "));
-        let ret = self.opt(return_type, |r| {
-            (if has_params { self.space() } else { self.nil() })
-                .append(self.kw("return"))
+        let return_type = self.optional(return_type, |return_type| {
+            let separator = if parameters.is_empty() { self.nil() } else { self.space() };
+            separator
+                .append(self.keyword("return"))
                 .append(self.space())
-                .append(self.format_name(&r.item))
+                .append(self.format_name(&return_type.item))
         });
-        self.punct("[").append(params).append(ret).append(self.punct("]"))
+        let parameters = self.intersperse(
+            parameters.iter().map(|parameter| self.format_name(&parameter.item)),
+            self.symbol(", "),
+        );
+        self.symbol("[").append(parameters).append(return_type).append(self.symbol("]"))
     }
 
-    pub fn format_subprogram_instantiation(&self, inst: &SubprogramInstantiation) -> Doc<'a> {
-        let kind = match inst.kind {
+    pub fn format_subprogram_instantiation(
+        &self,
+        instantiation: &SubprogramInstantiation,
+    ) -> Doc<'a> {
+        let kind = match instantiation.kind {
             SubprogramKind::Procedure => "procedure",
             SubprogramKind::Function => "function",
         };
-        self.kw(kind)
+        self.keyword(kind)
             .append(self.space())
-            .append(self.ident(&inst.ident.tree.item.name_utf8()))
+            .append(self.declared_identifier(&instantiation.ident))
             .append(self.space())
-            .append(self.kws(&["is", "new"]))
+            .append(self.keywords(&["is", "new"]))
             .append(self.space())
-            .append(self.format_name(&inst.subprogram_name.item))
-            .append(self.opt(inst.signature.as_ref(), |sig| self.format_signature(sig)))
-            .append(self.opt(inst.generic_map.as_ref(), |gm| {
-                self.space().append(self.format_named_map_aspect("generic", gm))
+            .append(self.format_name(&instantiation.subprogram_name.item))
+            .append(self.optional(instantiation.signature.as_ref(), |signature| {
+                self.format_signature(signature)
             }))
-            .append(self.punct(";"))
+            .append(self.optional(instantiation.generic_map.as_ref(), |map| {
+                self.space().append(self.format_named_map_aspect("generic", map))
+            }))
+            .append(self.symbol(";"))
     }
 }

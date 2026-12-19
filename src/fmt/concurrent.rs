@@ -24,26 +24,26 @@ impl<'a> Formatter<'a> {
         }
         self.indented(self.format_item_list(
             statements,
-            |s| (s.get_start_token(), s.get_end_token()),
-            |s| Self::alignable_assignment(s).map(|_| ()),
-            |f, run| match run {
-                [single] => vec![f.format_labeled_concurrent_statement(single)],
-                _ => f.format_aligned_concurrent_assignments(run),
+            |statement| (statement.get_start_token(), statement.get_end_token()),
+            |statement| Self::alignable_assignment(statement).map(|_| ()),
+            |formatter, run| match run {
+                [single] => vec![formatter.format_labeled_concurrent_statement(single)],
+                _ => formatter.format_aligned_concurrent_assignments(run),
             },
         ))
     }
 
     /// Unlabeled plain or conditional signal assignments are aligned on `<=`.
     const fn alignable_assignment(
-        stmt: &LabeledConcurrentStatement,
+        statement: &LabeledConcurrentStatement,
     ) -> Option<&ConcurrentSignalAssignment> {
-        match &stmt.statement.item {
-            ConcurrentStatement::Assignment(a)
-                if stmt.label.tree.is_none()
-                    && !a.postponed
-                    && !matches!(a.assignment.rhs, AssignmentRightHand::Selected(_)) =>
+        match &statement.statement.item {
+            ConcurrentStatement::Assignment(assignment)
+                if statement.label.tree.is_none()
+                    && !assignment.postponed
+                    && !matches!(assignment.assignment.rhs, AssignmentRightHand::Selected(_)) =>
             {
-                Some(a)
+                Some(assignment)
             }
             _ => None,
         }
@@ -53,78 +53,95 @@ impl<'a> Formatter<'a> {
         &self,
         run: &[LabeledConcurrentStatement],
     ) -> Vec<Doc<'a>> {
-        let assigns: Vec<_> = run.iter().filter_map(Self::alignable_assignment).collect();
-        let targets: Vec<_> = assigns
+        let assignments: Vec<_> = run.iter().filter_map(Self::alignable_assignment).collect();
+        let targets: Vec<_> = assignments
             .iter()
-            .map(|a| self.format_target(&a.assignment.target))
-            .map(|t| (self.doc_width(&t), t))
+            .map(|assignment| self.format_target(&assignment.assignment.target))
+            .map(|target| (self.doc_width(&target), target))
             .collect();
-        let max = targets.iter().map(|t| t.0).max().unwrap_or(0);
-        assigns
+        let target_width = targets.iter().map(|(width, _)| *width).max().unwrap_or(0);
+        assignments
             .into_iter()
             .zip(targets)
-            .map(|(a, (w, target))| {
-                self.format_concurrent_signal_assignment(a, target.append(self.pad(w, max)))
+            .map(|(assignment, (width, target))| {
+                let target = target.append(self.pad(width, target_width));
+                self.format_concurrent_signal_assignment(assignment, target)
             })
             .collect()
     }
 
-    fn format_labeled_concurrent_statement(&self, stmt: &LabeledConcurrentStatement) -> Doc<'a> {
-        let label = stmt.label.tree.as_ref().map(|l| l.item.name_utf8());
-        self.opt(label.as_deref(), |l| self.ident(l).append(self.punct(": ")))
-            .append(self.format_concurrent_statement(&stmt.statement, label.as_deref()))
+    fn format_labeled_concurrent_statement(
+        &self,
+        statement: &LabeledConcurrentStatement,
+    ) -> Doc<'a> {
+        let label = statement.label.tree.as_ref().map(|label| label.item.name_utf8());
+        self.optional(label.as_deref(), |label| self.identifier(label).append(self.symbol(": ")))
+            .append(self.format_concurrent_statement(&statement.statement, label.as_deref()))
     }
 
     fn format_concurrent_statement(
         &self,
-        stmt: &WithTokenSpan<ConcurrentStatement>,
+        statement: &WithTokenSpan<ConcurrentStatement>,
         label: Option<&str>,
     ) -> Doc<'a> {
-        let last = stmt.get_end_token();
-        match &stmt.item {
+        match &statement.item {
             ConcurrentStatement::ProcedureCall(call) => self
                 .postponed(call.postponed)
                 .append(self.format_call_or_indexed(&call.call.item))
-                .append(self.punct(";")),
+                .append(self.symbol(";")),
             ConcurrentStatement::Block(block) => self.format_block_statement(block, label),
             ConcurrentStatement::Process(process) => self.format_process_statement(process, label),
             ConcurrentStatement::Assert(assert) => self
                 .postponed(assert.postponed)
-                .append(self.kw("assert"))
+                .append(self.keyword("assert"))
                 .append(self.space())
                 .append(self.format_assert(&assert.statement))
-                .append(self.punct(";")),
-            ConcurrentStatement::Assignment(a) => self
-                .format_concurrent_signal_assignment(a, self.format_target(&a.assignment.target)),
-            ConcurrentStatement::Instance(inst) => self.format_instantiation(inst),
-            ConcurrentStatement::ForGenerate(s) => self.format_for_generate(s, label),
-            ConcurrentStatement::IfGenerate(s) => self.format_if_generate(s, last, label),
-            ConcurrentStatement::CaseGenerate(s) => self.format_case_generate(s, label),
+                .append(self.symbol(";")),
+            ConcurrentStatement::Assignment(assignment) => self
+                .format_concurrent_signal_assignment(
+                    assignment,
+                    self.format_target(&assignment.assignment.target),
+                ),
+            ConcurrentStatement::Instance(instance) => self.format_instantiation(instance),
+            ConcurrentStatement::ForGenerate(generate) => self.format_for_generate(generate, label),
+            ConcurrentStatement::IfGenerate(generate) => {
+                self.format_if_generate(generate, statement.get_end_token(), label)
+            }
+            ConcurrentStatement::CaseGenerate(generate) => {
+                self.format_case_generate(generate, label)
+            }
         }
     }
 
     fn postponed(&self, postponed: bool) -> Doc<'a> {
-        if postponed { self.kw("postponed").append(self.space()) } else { self.nil() }
+        if postponed {
+            self.keyword("postponed").append(self.space())
+        } else {
+            self.nil()
+        }
     }
 
     /// Signal assignment with an already formatted (possibly padded) target.
     fn format_concurrent_signal_assignment(
         &self,
-        assign: &ConcurrentSignalAssignment,
+        concurrent: &ConcurrentSignalAssignment,
         target: Doc<'a>,
     ) -> Doc<'a> {
-        let a = &assign.assignment;
-        let mut op = self.punct("<=");
-        if assign.guarded {
-            op = op.append(self.space()).append(self.kw("guarded"));
-        }
-        let op = op.append(self.opt(a.delay_mechanism.as_ref(), |d| {
-            self.space().append(self.format_delay_mechanism(d))
-        }));
-        self.postponed(assign.postponed).append(self.format_assignment(
+        let assignment = &concurrent.assignment;
+        let guarded = if concurrent.guarded {
+            self.space().append(self.keyword("guarded"))
+        } else {
+            self.nil()
+        };
+        let operator = self.symbol("<=").append(guarded).append(
+            self.optional(assignment.delay_mechanism.as_ref(), |delay| {
+                self.space().append(self.format_delay_mechanism(delay))
+            }),
+        );
+        self.postponed(concurrent.postponed).append(self.format_assignment(
             target,
-            (op, a.target.get_end_token() + 1),
-            &a.rhs,
+            (operator, assignment.target.get_end_token() + 1),
+            &assignment.rhs,
             Self::format_waveform,
         ))
     }
@@ -134,9 +151,9 @@ impl<'a> Formatter<'a> {
     // -------------------------------------------------------------------------
 
     /// `generic map (…);` / `port map (…);` as a block section.
-    fn map_section(&self, keyword: &str, map: &MapAspect) -> ListItem<'a> {
+    fn map_section(&self, keyword: &'static str, map: &MapAspect) -> ListItem<'a> {
         ListItem {
-            doc: self.format_named_map_aspect(keyword, map).append(self.punct(";")),
+            doc: self.format_named_map_aspect(keyword, map).append(self.symbol(";")),
             start: map.get_start_token(),
             end: map.get_end_token() + 1,
         }
@@ -145,73 +162,75 @@ impl<'a> Formatter<'a> {
     fn format_block_statement(&self, block: &BlockStatement, label: Option<&str>) -> Doc<'a> {
         let header = &block.header;
         let mut sections = Vec::new();
-        sections
-            .extend(header.generic_clause.as_ref().map(|g| self.interface_clause("generic", g)));
-        sections.extend(header.generic_map.as_ref().map(|m| self.map_section("generic", m)));
-        sections.extend(header.port_clause.as_ref().map(|p| self.interface_clause("port", p)));
-        sections.extend(header.port_map.as_ref().map(|m| self.map_section("port", m)));
+        sections.extend(
+            header
+                .generic_clause
+                .as_ref()
+                .map(|clause| self.interface_clause("generic", clause)),
+        );
+        sections.extend(header.generic_map.as_ref().map(|map| self.map_section("generic", map)));
+        sections.extend(
+            header.port_clause.as_ref().map(|clause| self.interface_clause("port", clause)),
+        );
+        sections.extend(header.port_map.as_ref().map(|map| self.map_section("port", map)));
         sections.extend(self.declarations_section(&block.decl));
 
-        self.kw("block")
-            .append(self.opt(block.guard_condition.as_ref(), |g| {
-                self.parens(self.format_expression(g.as_ref()))
+        self.keyword("block")
+            .append(self.optional(block.guard_condition.as_ref(), |guard| {
+                self.parens(self.format_expression(guard.as_ref()))
             }))
-            .append(self.opt(block.is_token, |t| {
-                self.space().append(self.kw("is")).append(self.trailing_comment(t))
+            .append(self.optional(block.is_token, |token| {
+                self.space().append(self.keyword("is")).append(self.trailing_comment(token))
             }))
             .append(self.block_sections(sections))
-            .append(self.break_kw("begin", Some(block.begin_token)))
+            .append(self.break_keyword("begin", Some(block.begin_token)))
             .append(self.format_concurrent_statements(&block.statements))
             .append(self.end_clause(
                 Some(block.end_token),
                 &["block"],
-                label.map(|l| self.ident(l)),
+                label.map(|label| self.identifier(label)),
             ))
     }
 
     fn format_process_statement(&self, process: &ProcessStatement, label: Option<&str>) -> Doc<'a> {
-        let sensitivity = self.opt(process.sensitivity_list.as_ref(), |s| {
-            let names = match &s.item {
+        let sensitivity = self.optional(process.sensitivity_list.as_ref(), |list| {
+            self.parens(match &list.item {
                 SensitivityList::Names(names) => self.format_name_list(names),
-                SensitivityList::All => self.kw("all"),
-            };
-            self.parens(names)
+                SensitivityList::All => self.keyword("all"),
+            })
         });
-        let is = self.opt(process.is_token, |_| self.space().append(self.kw("is")));
+        let is = self.optional(process.is_token, |_| self.space().append(self.keyword("is")));
         // Comments inside the header move to the end of the header line.
-        let sens_span = process
+        let header_start = process
             .sensitivity_list
             .as_ref()
-            .map(|s| (s.get_start_token(), s.get_end_token()));
-        let header_span = match (sens_span, process.is_token) {
-            (Some((start, _)), Some(is)) => Some((start, is)),
-            (Some(span), None) => Some(span),
-            (None, Some(is)) => Some((is, is)),
-            (None, None) => None,
-        };
-        let header_tc =
-            self.opt(header_span, |(start, end)| self.trailing_comments_in_span(start, end));
+            .map(HasTokenSpan::get_start_token)
+            .or(process.is_token);
+        let header_end = process
+            .is_token
+            .or_else(|| process.sensitivity_list.as_ref().map(HasTokenSpan::get_end_token));
+        let header_comments = self.optional(header_start.zip(header_end), |(start, end)| {
+            self.trailing_comments_in_span(start, end)
+        });
 
-        let end_words: &[&str] = if self.is_kind(process.end_token + 1, "postponed") {
+        let end_words: &[&'static str] = if self.is_kind(process.end_token + 1, "postponed") {
             &["postponed", "process"]
         } else {
             &["process"]
         };
 
         self.postponed(process.postponed)
-            .append(self.kw("process"))
+            .append(self.keyword("process"))
             .append(sensitivity)
             .append(is)
-            .append(header_tc)
-            .append(
-                self.block_sections(self.declarations_section(&process.decl).into_iter().collect()),
-            )
-            .append(self.break_kw("begin", Some(process.begin_token)))
+            .append(header_comments)
+            .append(self.block_sections(self.declaration_sections(&process.decl)))
+            .append(self.break_keyword("begin", Some(process.begin_token)))
             .append(self.format_sequential_statements(&process.statements))
             .append(self.end_clause(
                 Some(process.end_token),
                 end_words,
-                label.map(|l| self.ident(l)),
+                label.map(|label| self.identifier(label)),
             ))
     }
 
@@ -219,161 +238,169 @@ impl<'a> Formatter<'a> {
     // Instantiation
     // -------------------------------------------------------------------------
 
-    fn format_instantiation(&self, inst: &InstantiationStatement) -> Doc<'a> {
-        let unit = match &inst.unit {
-            InstantiatedUnit::Component(name) => {
-                self.kw("component").append(self.space()).append(self.format_name(&name.item))
-            }
-            InstantiatedUnit::Entity(name, arch) => self
-                .kw("entity")
+    fn format_instantiation(&self, instance: &InstantiationStatement) -> Doc<'a> {
+        let unit = match &instance.unit {
+            InstantiatedUnit::Component(name) => self
+                .keyword("component")
+                .append(self.space())
+                .append(self.format_name(&name.item)),
+            InstantiatedUnit::Entity(name, architecture) => self
+                .keyword("entity")
                 .append(self.space())
                 .append(self.format_name(&name.item))
-                .append(
-                    self.opt(arch.as_ref(), |a| self.parens(self.ident(&a.item.item.name_utf8()))),
-                ),
+                .append(self.optional(architecture.as_ref(), |architecture| {
+                    self.parens(self.identifier(&architecture.item.item.name_utf8()))
+                })),
             InstantiatedUnit::Configuration(name) => self
-                .kw("configuration")
+                .keyword("configuration")
                 .append(self.space())
                 .append(self.format_name(&name.item)),
         };
         // Each map on its own line, keeping the comments around its start.
-        let map = |kw: &str, m: &Option<MapAspect>| {
-            self.opt(m.as_ref(), |m| {
-                let start = m.get_start_token();
+        let map = |keyword: &'static str, map: Option<&MapAspect>| {
+            self.optional(map, |map| {
+                let start = map.get_start_token();
                 self.trailing_comment(start - 1).append(self.indented(
-                    self.leading_comments(start).append(self.format_named_map_aspect(kw, m)),
+                    self.leading_comments(start).append(self.format_named_map_aspect(keyword, map)),
                 ))
             })
         };
-        unit.append(map("generic", &inst.generic_map))
-            .append(map("port", &inst.port_map))
-            .append(self.punct(";"))
+        unit.append(map("generic", instance.generic_map.as_ref()))
+            .append(map("port", instance.port_map.as_ref()))
+            .append(self.symbol(";"))
     }
 
     // -------------------------------------------------------------------------
     // Generate statements
     // -------------------------------------------------------------------------
 
-    fn format_for_generate(&self, stmt: &ForGenerateStatement, label: Option<&str>) -> Doc<'a> {
-        self.kw("for")
+    fn format_for_generate(&self, generate: &ForGenerateStatement, label: Option<&str>) -> Doc<'a> {
+        self.keyword("for")
             .append(self.space())
-            .append(self.ident(&stmt.index_name.tree.item.name_utf8()))
+            .append(self.declared_identifier(&generate.index_name))
             .append(self.space())
-            .append(self.kw("in"))
+            .append(self.keyword("in"))
             .append(self.space())
-            .append(self.format_discrete_range(&stmt.discrete_range))
+            .append(self.format_discrete_range(&generate.discrete_range))
             .append(self.space())
-            .append(self.kw("generate"))
-            .append(self.trailing_comment(stmt.generate_token))
-            .append(self.format_generate_body(&stmt.body))
+            .append(self.keyword("generate"))
+            .append(self.trailing_comment(generate.generate_token))
+            .append(self.format_generate_body(&generate.body))
             .append(self.end_clause(
-                Some(stmt.end_token),
+                Some(generate.end_token),
                 &["generate"],
-                label.map(|l| self.ident(l)),
+                label.map(|label| self.identifier(label)),
             ))
     }
 
-    /// `alt_label: ` of a generate alternative.
+    /// `alternative_label: ` of a generate alternative.
     fn alternative_label(&self, body: &GenerateBody) -> Doc<'a> {
-        self.opt(body.alternative_label.as_ref(), |l| {
-            self.ident(&l.tree.item.name_utf8()).append(self.punct(": "))
+        self.optional(body.alternative_label.as_ref(), |label| {
+            self.declared_identifier(label).append(self.symbol(": "))
         })
     }
 
     fn format_if_generate(
         &self,
-        stmt: &IfGenerateStatement,
-        last: TokenId,
+        generate: &IfGenerateStatement,
+        last_token: TokenId,
         label: Option<&str>,
     ) -> Doc<'a> {
         let mut doc = self.nil();
-        for (i, cond) in stmt.conds.conditionals.iter().enumerate() {
-            let head = if i == 0 {
-                self.kw("if")
+        for (position, conditional) in generate.conds.conditionals.iter().enumerate() {
+            let head = if position == 0 {
+                self.keyword("if")
             } else {
                 // `elsif [label:] cond`: the keyword precedes the label.
-                let first = cond
-                    .item
-                    .alternative_label
-                    .as_ref()
-                    .map_or_else(|| cond.condition.get_start_token(), |l| l.tree.token);
-                self.break_kw("elsif", self.prev_token(first))
+                let first = conditional.item.alternative_label.as_ref().map_or_else(
+                    || conditional.condition.get_start_token(),
+                    |label| label.tree.token,
+                );
+                self.break_keyword("elsif", self.previous_token(first))
             };
-            let generate_tok = cond.condition.get_end_token() + 1;
+            let generate_token = conditional.condition.get_end_token() + 1;
             doc = doc
                 .append(head)
                 .append(self.space())
-                .append(self.alternative_label(&cond.item))
-                .append(self.format_expression(cond.condition.as_ref()))
+                .append(self.alternative_label(&conditional.item))
+                .append(self.format_expression(conditional.condition.as_ref()))
                 .append(self.space())
-                .append(self.kw("generate"))
-                .append(self.trailing_comment(generate_tok))
-                .append(self.format_generate_body(&cond.item));
+                .append(self.keyword("generate"))
+                .append(self.trailing_comment(generate_token))
+                .append(self.format_generate_body(&conditional.item));
         }
-        if let Some((body, else_tok)) = &stmt.conds.else_item {
-            let label = self.opt(body.alternative_label.as_ref(), |l| {
-                self.space()
-                    .append(self.ident(&l.tree.item.name_utf8()))
-                    .append(self.punct(":"))
+        if let Some((body, else_token)) = &generate.conds.else_item {
+            let else_label = self.optional(body.alternative_label.as_ref(), |label| {
+                self.space().append(self.declared_identifier(label)).append(self.symbol(":"))
             });
-            let generate_tok = self.find_kind(*else_tok, "generate", 3);
+            let generate_token = self.find_kind(*else_token, "generate", 3);
             doc = doc
-                .append(self.break_kw("else", Some(*else_tok)))
-                .append(label)
+                .append(self.break_keyword("else", Some(*else_token)))
+                .append(else_label)
                 .append(self.space())
-                .append(self.kw("generate"))
-                .append(self.opt(generate_tok, |t| self.trailing_comment(t)))
+                .append(self.keyword("generate"))
+                .append(self.optional(generate_token, |token| self.trailing_comment(token)))
                 .append(self.format_generate_body(body));
         }
         doc.append(self.end_clause(
-            self.rfind_kind(last, "end", 5),
+            self.rfind_kind(last_token, "end", 5),
             &["generate"],
-            label.map(|l| self.ident(l)),
+            label.map(|label| self.identifier(label)),
         ))
     }
 
-    fn format_case_generate(&self, stmt: &CaseGenerateStatement, label: Option<&str>) -> Doc<'a> {
-        let alternatives = stmt
+    fn format_case_generate(
+        &self,
+        generate: &CaseGenerateStatement,
+        label: Option<&str>,
+    ) -> Doc<'a> {
+        let alternatives = generate
             .sels
             .alternatives
             .iter()
-            .map(|alt| ListItem {
+            .map(|alternative| ListItem {
                 doc: self
-                    .kw("when")
+                    .keyword("when")
                     .append(self.space())
-                    .append(self.alternative_label(&alt.item))
-                    .append(self.format_choices(&alt.choices))
-                    .append(self.punct(" =>"))
-                    .append(self.format_generate_body(&alt.item)),
-                start: self.when_token(alt.get_start_token()),
-                end: alt.get_end_token(),
+                    .append(self.alternative_label(&alternative.item))
+                    .append(self.format_choices(&alternative.choices))
+                    .append(self.symbol(" =>"))
+                    .append(self.format_generate_body(&alternative.item)),
+                start: self.when_token(alternative.get_start_token()),
+                end: alternative.get_end_token(),
             })
             .collect();
-        let generate_tok = stmt.sels.expression.get_end_token() + 1;
-        self.kw("case")
+        let generate_token = generate.sels.expression.get_end_token() + 1;
+        self.keyword("case")
             .append(self.space())
-            .append(self.format_expression(stmt.sels.expression.as_ref()))
+            .append(self.format_expression(generate.sels.expression.as_ref()))
             .append(self.space())
-            .append(self.kw("generate"))
-            .append(self.trailing_comment(generate_tok))
+            .append(self.keyword("generate"))
+            .append(self.trailing_comment(generate_token))
             .append(self.block_sections(alternatives))
             .append(self.end_clause(
-                Some(stmt.end_token),
+                Some(generate.end_token),
                 &["generate"],
-                label.map(|l| self.ident(l)),
+                label.map(|label| self.identifier(label)),
             ))
     }
 
-    /// `[decls begin] statements [end [alt_label];]` of a generate body.
+    /// `[declarations begin] statements [end [alternative_label];]` of a
+    /// generate body.
     fn format_generate_body(&self, body: &GenerateBody) -> Doc<'a> {
-        let decls = self.opt(body.decl.as_ref(), |(decls, begin)| {
-            self.block_sections(self.declarations_section(decls).into_iter().collect())
-                .append(self.break_kw("begin", Some(*begin)))
+        let declarations = self.optional(body.decl.as_ref(), |(declarations, begin)| {
+            self.block_sections(self.declaration_sections(declarations))
+                .append(self.break_keyword("begin", Some(*begin)))
         });
-        let end = self.opt(body.end_token, |end| {
-            let label = body.end_label.and_then(|l| self.source_text(l)).map(|l| self.ident(l));
+        let end = self.optional(body.end_token, |end| {
+            let label = body
+                .end_label
+                .and_then(|label| self.source_text(label))
+                .map(|label| self.identifier(label));
             self.end_clause(Some(end), &[], label)
         });
-        decls.append(self.format_concurrent_statements(&body.statements)).append(end)
+        declarations
+            .append(self.format_concurrent_statements(&body.statements))
+            .append(end)
     }
 }
