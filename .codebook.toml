@@ -2,33 +2,21 @@ dictionaries = ["en_us"]
 
 words = [
   "alignable",
-  "assocs",
-  "colour",
   "downto",
-  "editorconfig",
-  "gitattributes",
-  "groupable",
   "hardline",
   "idents",
-  "inout",
   "leftof",
-  "lits",
   "nand",
-  "nthen",
-  "objs",
-  "punct",
+  "rfind",
   "rightof",
   "rol",
   "ror",
-  "sev",
   "sll",
   "srl",
-  "stmts",
   "succ",
-  "unformatted",
+  "uninstantiated",
   "vunit",
-  "vunits",
-  "xnor"
+  "xnor",
 ]
 
 ignore_paths = [
