@@ -49,8 +49,10 @@ keywords = "preserve"    # | "lower_case" | "upper_case"
 identifiers = "preserve" # | "lower_case" | "upper_case"
 ```
 
-The formatter preserves the original casing by default. Unknown options are
-rejected with an error.
+The formatter preserves the original casing by default: every keyword and
+identifier is written as it was spelled in the source. Keywords the formatter
+adds (such as `entity` in `end entity my_entity;`) follow the casing of the
+keyword in front of them. Unknown options are rejected with an error.
 
 ### Opinionated Defaults
 

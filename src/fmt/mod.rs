@@ -65,6 +65,12 @@ impl<'a> SourceText<'a> {
         Self { text, line_starts }
     }
 
+    /// The whole source text.
+    #[must_use]
+    pub const fn as_str(&self) -> &'a str {
+        self.text
+    }
+
     /// Lines `first_line..` of the source, without line terminators.
     pub fn lines_from(&self, first_line: usize) -> impl Iterator<Item = &'a str> + '_ {
         (first_line..self.line_starts.len()).map(|line| {
@@ -87,12 +93,16 @@ impl<'a> SourceText<'a> {
         Some(self.text.len())
     }
 
+    /// The byte range of `token` in the source.
+    #[must_use]
+    pub fn token_range(&self, token: &Token) -> Option<Range<usize>> {
+        Some(self.byte_offset(token.pos.start())?..self.byte_offset(token.pos.end())?)
+    }
+
     /// The exact source text of `token`.
     #[must_use]
     pub fn token_text(&self, token: &Token) -> Option<&'a str> {
-        let start = self.byte_offset(token.pos.start())?;
-        let end = self.byte_offset(token.pos.end())?;
-        self.text.get(start..end)
+        self.text.get(self.token_range(token)?)
     }
 }
 
@@ -243,6 +253,8 @@ impl<'a> Formatter<'a> {
     // -------------------------------------------------------------------------
 
     /// A keyword (written in lower case), with the configured keyword casing.
+    /// With `preserve` it stays in lower case here; the source spelling is
+    /// restored on the rendered text (see `keyword_spelling`).
     #[must_use]
     pub fn keyword(&self, word: &'static str) -> Doc<'a> {
         match self.config.casing.keywords {

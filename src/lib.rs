@@ -1,5 +1,6 @@
 pub mod config;
 pub mod fmt;
+mod keyword_spelling;
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -8,7 +9,7 @@ use pretty::Arena;
 use vhdl_lang::ast::AnyDesignUnit;
 use vhdl_lang::{Token, VHDLParser, VHDLStandard, kind_str};
 
-use config::FormatConfig;
+use config::{CasingMode, FormatConfig};
 use fmt::{Formatter, SourceText};
 
 type DesignUnits = Vec<(Vec<Token>, AnyDesignUnit)>;
@@ -42,7 +43,16 @@ pub fn format_source(
     config: &FormatConfig,
     standard: VHDLStandard,
 ) -> Result<String, String> {
-    Ok(format_units(source, &parse(source, standard)?, config))
+    let units = parse(source, standard)?;
+    let text = SourceText::new(source);
+    let rendered = render(&text, &units, config);
+    if !restores_keywords(config, &units, &text) {
+        return Ok(rendered);
+    }
+    let Ok(rendered_units) = parse(&rendered, standard) else {
+        return Ok(rendered);
+    };
+    Ok(restore_keywords(rendered, &rendered_units, &units, &text))
 }
 
 /// Format VHDL source code and verify the result: it must parse, be
@@ -58,31 +68,71 @@ pub fn format_and_verify(
     standard: VHDLStandard,
 ) -> Result<String, String> {
     let source_units = parse(source, standard)?;
-    let formatted = format_units(source, &source_units, config);
-
-    let formatted_units = parse(&formatted, standard)
+    let source_text = SourceText::new(source);
+    let rendered = render(&source_text, &source_units, config);
+    let rendered_units = parse(&rendered, standard)
         .map_err(|error| format!("formatted output has parse errors:\n{error}"))?;
-    if format_units(&formatted, &formatted_units, config) != formatted {
-        return Err("formatting is not idempotent".into());
-    }
-    if comments(&source_units) != comments(&formatted_units) {
+    if comments(&source_units) != comments(&rendered_units) {
         return Err("comments were lost or duplicated during formatting".into());
+    }
+    let formatted = if restores_keywords(config, &source_units, &source_text) {
+        restore_keywords(rendered.clone(), &rendered_units, &source_units, &source_text)
+    } else {
+        rendered.clone()
+    };
+
+    // Restoring keywords only changes letter case: `rendered_units` are the
+    // tokens of `formatted` too.
+    let formatted_text = SourceText::new(&formatted);
+    let reformatted = render(&formatted_text, &rendered_units, config);
+    let reformatted = if reformatted != rendered {
+        reformatted
+    } else if restores_keywords(config, &rendered_units, &formatted_text) {
+        restore_keywords(reformatted, &rendered_units, &rendered_units, &formatted_text)
+    } else {
+        reformatted
+    };
+    if reformatted != formatted {
+        return Err("formatting is not idempotent".into());
     }
     Ok(formatted)
 }
 
-/// Format the parsed design `units` of `source`.
-fn format_units(source: &str, units: &DesignUnits, config: &FormatConfig) -> String {
-    let arena = Arena::new();
-    let text = SourceText::new(source);
-    let constant_names = constant_names(units, &text);
+/// With `casing.keywords = "preserve"`, keywords are rendered in lower case
+/// and their source spelling is restored afterwards: is that needed?
+fn restores_keywords(config: &FormatConfig, units: &DesignUnits, text: &SourceText<'_>) -> bool {
+    config.casing.keywords == CasingMode::Preserve
+        && keyword_spelling::has_upper_case(units.iter().flat_map(|(tokens, _)| tokens), text)
+}
 
-    let mut rendered = String::with_capacity(source.len());
+/// `rendered` (whose tokens are `rendered_units`) with the keywords spelled
+/// as in the source.
+fn restore_keywords(
+    rendered: String,
+    rendered_units: &DesignUnits,
+    source_units: &DesignUnits,
+    source: &SourceText<'_>,
+) -> String {
+    keyword_spelling::restore(
+        rendered,
+        rendered_units.iter().flat_map(|(tokens, _)| tokens),
+        source_units.iter().flat_map(|(tokens, _)| tokens),
+        source,
+    )
+}
+
+/// Format the parsed design `units` of `source`, with keywords in lower case
+/// when their casing is preserved.
+fn render(source: &SourceText<'_>, units: &DesignUnits, config: &FormatConfig) -> String {
+    let arena = Arena::new();
+    let constant_names = constant_names(units, source);
+
+    let mut rendered = String::with_capacity(source.as_str().len());
     for (position, (tokens, unit)) in units.iter().enumerate() {
         if position > 0 {
             rendered.push_str("\n\n");
         }
-        let formatter = Formatter::new(&arena, config, tokens, &text, &constant_names);
+        let formatter = Formatter::new(&arena, config, tokens, source, &constant_names);
         // Writing to a `String` cannot fail.
         let _ = formatter.format_design_unit(unit).render_fmt(config.line_length, &mut rendered);
     }
@@ -99,7 +149,7 @@ fn format_units(source: &str, units: &DesignUnits, config: &FormatConfig) -> Str
     // Comments after the last design unit are not attached to any token.
     if let Some(last_token) = units.last().and_then(|(tokens, _)| tokens.last()) {
         let last_line = usize::try_from(last_token.pos.end().line).unwrap_or(usize::MAX);
-        let rest: Vec<&str> = text.lines_from(last_line.saturating_add(1)).collect();
+        let rest: Vec<&str> = source.lines_from(last_line.saturating_add(1)).collect();
         if rest.iter().any(|line| !line.trim().is_empty()) {
             for line in rest {
                 output.push('\n');
@@ -113,7 +163,7 @@ fn format_units(source: &str, units: &DesignUnits, config: &FormatConfig) -> Str
     if !output.is_empty() {
         output.push('\n');
     }
-    if uses_crlf(source) {
+    if uses_crlf(source.as_str()) {
         // Block comments keep their source line endings: normalize first.
         output = output.replace("\r\n", "\n").replace('\n', "\r\n");
     }

@@ -230,6 +230,17 @@ fn check_passes_formatted_file() {
 }
 
 #[test]
+fn check_passes_file_with_upper_case_keywords() {
+    let workspace = Workspace::new("check_passes_file_with_upper_case_keywords");
+    workspace.write("a.vhd", "ENTITY a IS END;");
+
+    workspace.run(&["--write", "a.vhd"]).assert_success();
+
+    assert_eq!(workspace.read("a.vhd"), "ENTITY a IS\nEND ENTITY a;\n");
+    workspace.run(&["--check", "a.vhd"]).assert_success();
+}
+
+#[test]
 fn check_reports_unformatted_file() {
     let workspace = Workspace::new("check_reports_unformatted_file");
     workspace.write("good.vhd", FORMATTED);

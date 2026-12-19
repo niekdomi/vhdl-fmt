@@ -32,6 +32,7 @@ ASSERT_FORMAT_CONFIG FAILED
         );
         panic!("ASSERT_FORMAT_CONFIG FAILED");
     }
+    assert_eq!(fmt_with_config(&result, config), result, "formatting is not idempotent");
 }
 
 #[test]
@@ -94,6 +95,70 @@ BEGIN
 END ARCHITECTURE rtl;";
 
     assert_format_config(input, expected, &config);
+}
+
+#[test]
+fn casing_keywords_lowercase() {
+    let mut config = FormatConfig::default();
+    config.casing.keywords = CasingMode::LowerCase;
+
+    let input = "ENTITY e IS END ENTITY e;";
+    let expected = "entity e is\nend entity e;";
+
+    assert_format_config(input, expected, &config);
+}
+
+#[test]
+fn casing_keywords_preserve_keeps_each_spelling() {
+    // The default: every keyword is written as in the source.
+    let input = r"Library IEEE;
+USE IEEE.std_logic_1164.ALL;
+ARCHITECTURE rtl OF e IS BEGIN
+Process (clk) begin IF clk = '1' then v <= x AND y; End If; END PROCESS;
+end ARCHITECTURE rtl;";
+    let expected = r"Library IEEE;
+USE IEEE.std_logic_1164.ALL;
+ARCHITECTURE rtl OF e IS
+BEGIN
+    Process(clk)
+    begin
+        IF clk = '1' then
+            v <= x AND y;
+        End If;
+    END PROCESS;
+end ARCHITECTURE rtl;";
+
+    assert_format_config(input, expected, &FormatConfig::default());
+}
+
+#[test]
+fn casing_keywords_preserve_styles_added_keywords() {
+    // Keywords the formatter adds follow the keyword in front of them.
+    assert_format_config(
+        "ENTITY a IS END;",
+        "ENTITY a IS\nEND ENTITY a;",
+        &FormatConfig::default(),
+    );
+    assert_format_config(
+        "Entity b Is End;",
+        "Entity b Is\nEnd Entity b;",
+        &FormatConfig::default(),
+    );
+}
+
+#[test]
+fn casing_keywords_preserve_keeps_spelling_around_dropped_keywords() {
+    // `signal` is implicit in a port and dropped; the keywords after it
+    // still keep their own spelling.
+    let input = "ENTITY e IS PORT (SIGNAL a : IN bit; b : out bit); end ENTITY;";
+    let expected = r"ENTITY e IS
+    PORT (
+        a : IN  bit;
+        b : out bit
+    );
+end ENTITY e;";
+
+    assert_format_config(input, expected, &FormatConfig::default());
 }
 
 #[test]
