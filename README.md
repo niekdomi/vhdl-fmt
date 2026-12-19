@@ -52,13 +52,6 @@ identifiers = "preserve" # | "lower_case" | "upper_case"
 The formatter preserves the original casing by default. Unknown options are
 rejected with an error.
 
-- `keywords` applies to reserved words; attribute names (`'length`, `'event`,
-  ...) count as identifiers, except the reserved words `'range` and `'subtype`.
-- `constants` applies to every name declared with `constant` in the file,
-  wherever it is used in that file. Without name resolution, constants from
-  other files (e.g. via `use work.pkg.all`) are not recognized, and other
-  objects with the same name as a constant get its casing too.
-
 ### Opinionated Defaults
 
 The formatter deliberately enforces a specific style. The following behaviors
@@ -112,8 +105,7 @@ output_value <= input_operand_left +
 - If a label is used (e.g. `my_proc: process`), the corresponding end label is
   enforced (`end process my_proc;`).
 - Blocks always use explicit end keywords.
-- Line endings (`\n` vs. `\r\n`) are preserved. This should be controlled via
-  `.editorconfig` or `.gitattributes`.
+- Line endings (`\n` vs. `\r\n`) are preserved.
 
 ---
 
