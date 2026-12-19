@@ -564,3 +564,20 @@ end p;",
 end package p;",
     );
 }
+
+/// The last value of `a when c else b` stays on the `else` line when it fits.
+#[test]
+fn else_value_stays_on_else_line() {
+    assert_format(
+        r#"architecture a of e is
+begin
+sgnj <= '1' when (ctrl_i.ir_funct12(11 downto 7) = "00100") and (ctrl_i.ir_funct3(2) = '0') and (x = y) else '0';
+end a;"#,
+        r#"architecture a of e is
+begin
+    sgnj <= '1' when (ctrl_i.ir_funct12(11 downto 7) = "00100") and
+                     (ctrl_i.ir_funct3(2) = '0') and
+                     (x = y) else '0';
+end architecture a;"#,
+    );
+}

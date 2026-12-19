@@ -253,6 +253,22 @@ impl<'a> Formatter<'a> {
     where
         F: Fn(&Self, &T) -> Doc<'a>,
     {
+        // `a when c else b`: `b` stays on the `else` line when it fits, even
+        // if the condition is broken.
+        if let ([cond], Some((item, _))) = (conds.conditionals.as_slice(), &conds.else_item) {
+            let else_tok = cond.condition.get_end_token() + 1;
+            if !self.has_trailing_comment(else_tok) {
+                return value(self, &cond.item)
+                    .append(self.space())
+                    .append(self.kw("when"))
+                    .append(self.space())
+                    .append(self.format_expression(cond.condition.as_ref()))
+                    .append(self.space())
+                    .append(self.kw("else"))
+                    .append(self.line().append(value(self, item)).group())
+                    .align();
+            }
+        }
         let mut doc = self.nil();
         for (i, cond) in conds.conditionals.iter().enumerate() {
             doc = doc
