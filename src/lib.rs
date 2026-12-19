@@ -24,9 +24,9 @@ fn parse(source: &str, standard: VHDLStandard) -> Result<DesignUnits, String> {
     }
     Err(diagnostics
         .iter()
-        .map(|d| {
-            let pos = d.pos.range().start;
-            format!("{}:{}: {}", pos.line + 1, pos.character + 1, d.message)
+        .map(|diagnostic| {
+            let position = diagnostic.pos.range().start;
+            format!("{}:{}: {}", position.line + 1, position.character + 1, diagnostic.message)
         })
         .collect::<Vec<_>>()
         .join("\n"))
@@ -42,36 +42,65 @@ pub fn format_source(
     config: &FormatConfig,
     standard: VHDLStandard,
 ) -> Result<String, String> {
-    let units = parse(source, standard)?;
+    Ok(format_units(source, &parse(source, standard)?, config))
+}
+
+/// Format VHDL source code and verify the result: it must parse, be
+/// idempotent, and keep every comment of the source.
+///
+/// # Errors
+///
+/// Returns the parser diagnostics when `source` does not parse, or a
+/// description of the first check that failed.
+pub fn format_and_verify(
+    source: &str,
+    config: &FormatConfig,
+    standard: VHDLStandard,
+) -> Result<String, String> {
+    let source_units = parse(source, standard)?;
+    let formatted = format_units(source, &source_units, config);
+
+    let formatted_units = parse(&formatted, standard)
+        .map_err(|error| format!("formatted output has parse errors:\n{error}"))?;
+    if format_units(&formatted, &formatted_units, config) != formatted {
+        return Err("formatting is not idempotent".into());
+    }
+    if comments(&source_units) != comments(&formatted_units) {
+        return Err("comments were lost or duplicated during formatting".into());
+    }
+    Ok(formatted)
+}
+
+/// Format the parsed design `units` of `source`.
+fn format_units(source: &str, units: &DesignUnits, config: &FormatConfig) -> String {
     let arena = Arena::new();
     let text = SourceText::new(source);
+    let constant_names = constant_names(units, &text);
 
-    let constants = constant_names(&units, &text);
-
-    let mut output = String::new();
-    for (i, (tokens, unit)) in units.iter().enumerate() {
-        if i > 0 {
-            output.push_str("\n\n");
+    let mut rendered = String::with_capacity(source.len());
+    for (position, (tokens, unit)) in units.iter().enumerate() {
+        if position > 0 {
+            rendered.push_str("\n\n");
         }
-        let formatter = Formatter::new(&arena, config, tokens, &text, &constants);
-        let doc = formatter.format_design_unit(unit);
-        doc.render_fmt(config.line_length, &mut output).map_err(|e| e.to_string())?;
+        let formatter = Formatter::new(&arena, config, tokens, &text, &constant_names);
+        // Writing to a `String` cannot fail.
+        let _ = formatter.format_design_unit(unit).render_fmt(config.line_length, &mut rendered);
     }
 
-    // The pretty printer indents empty lines inside nested blocks.
-    let mut output: String = output
-        .lines()
-        .map(str::trim_end)
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim_end()
-        .to_string();
+    // The pretty printer indents empty lines inside nested blocks: trim every
+    // line.
+    let mut output = String::with_capacity(rendered.len() + 1);
+    for line in rendered.lines() {
+        output.push_str(line.trim_end());
+        output.push('\n');
+    }
+    truncate_trailing_whitespace(&mut output);
 
     // Comments after the last design unit are not attached to any token.
     if let Some(last_token) = units.last().and_then(|(tokens, _)| tokens.last()) {
         let last_line = usize::try_from(last_token.pos.end().line).unwrap_or(usize::MAX);
         let rest: Vec<&str> = text.lines_from(last_line.saturating_add(1)).collect();
-        if rest.iter().any(|l| !l.trim().is_empty()) {
+        if rest.iter().any(|line| !line.trim().is_empty()) {
             for line in rest {
                 output.push('\n');
                 output.push_str(line.trim_end());
@@ -80,7 +109,7 @@ pub fn format_source(
     }
 
     // End with exactly one newline, in the line ending style of the input.
-    let mut output = output.trim_end().to_string();
+    truncate_trailing_whitespace(&mut output);
     if !output.is_empty() {
         output.push('\n');
     }
@@ -88,7 +117,11 @@ pub fn format_source(
         // Block comments keep their source line endings: normalize first.
         output = output.replace("\r\n", "\n").replace('\n', "\r\n");
     }
-    Ok(output)
+    output
+}
+
+fn truncate_trailing_whitespace(text: &mut String) {
+    text.truncate(text.trim_end().len());
 }
 
 /// Lower-cased names declared with `constant` (`constant a, b : ...`) in any
@@ -98,14 +131,14 @@ pub fn format_source(
 fn constant_names(units: &DesignUnits, text: &SourceText<'_>) -> HashSet<String> {
     let mut names = HashSet::new();
     for (tokens, _) in units {
-        for (i, token) in tokens.iter().enumerate() {
+        for (position, token) in tokens.iter().enumerate() {
             if kind_str(token.kind) != "constant" {
                 continue;
             }
-            for t in &tokens[i + 1..] {
-                match kind_str(t.kind) {
+            for following in &tokens[position + 1..] {
+                match kind_str(following.kind) {
                     "{identifier}" => {
-                        names.extend(text.token_text(t).map(str::to_lowercase));
+                        names.extend(text.token_text(following).map(str::to_lowercase));
                     }
                     "," => {}
                     _ => break,
@@ -118,47 +151,18 @@ fn constant_names(units: &DesignUnits, text: &SourceText<'_>) -> HashSet<String>
 
 /// Does `source` use CRLF line endings (judged by its first line break)?
 fn uses_crlf(source: &str) -> bool {
-    source.find('\n').is_some_and(|i| source[..i].ends_with('\r'))
-}
-
-/// Verify a formatting result: it must parse, be idempotent, and keep every
-/// comment of the source.  Returns the (stable) formatted text.
-///
-/// # Errors
-///
-/// Returns a description of the first check that failed.
-pub fn verify_formatting(
-    source: &str,
-    formatted: &str,
-    config: &FormatConfig,
-    standard: VHDLStandard,
-) -> Result<String, String> {
-    let out_units = parse(formatted, standard)
-        .map_err(|e| format!("formatted output has parse errors:\n{e}"))?;
-
-    let reformatted =
-        format_source(formatted, config, standard).map_err(|e| format!("re-format failed: {e}"))?;
-    if reformatted != formatted {
-        return Err("formatting is not idempotent".into());
-    }
-
-    let in_units = parse(source, standard)?;
-    if comments(&in_units) != comments(&out_units) {
-        return Err("comments were lost or duplicated during formatting".into());
-    }
-
-    Ok(reformatted)
+    source.find('\n').is_some_and(|newline| source[..newline].ends_with('\r'))
 }
 
 /// All comments of the design units, sorted (a multiset).
 fn comments(units: &DesignUnits) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut comments = Vec::new();
     for token in units.iter().flat_map(|(tokens, _)| tokens) {
-        if let Some(tc) = &token.comments {
-            out.extend(tc.leading.iter().map(|c| c.value.trim_end().to_string()));
-            out.extend(tc.trailing.iter().map(|c| c.value.trim_end().to_string()));
+        if let Some(token_comments) = &token.comments {
+            let all = token_comments.leading.iter().chain(&token_comments.trailing);
+            comments.extend(all.map(|comment| comment.value.trim_end().to_string()));
         }
     }
-    out.sort();
-    out
+    comments.sort_unstable();
+    comments
 }

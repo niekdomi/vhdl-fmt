@@ -3,204 +3,187 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use clap::{Arg, ArgAction, Command};
+use clap::{Arg, ArgAction, ArgMatches, Command};
 use rayon::prelude::*;
 use vhdl_lang::VHDLStandard;
 
 use vhdl_fmt::config::FormatConfig;
-use vhdl_fmt::{format_source, verify_formatting};
+use vhdl_fmt::format_and_verify;
 
 fn main() {
     let matches = cli().get_matches();
-
     let config = load_config(matches.get_one::<String>("location").map(Path::new));
+    let standard = parse_standard(&matches);
 
-    let standard = match matches.get_one::<String>("standard").unwrap().as_str() {
-        "93" | "1993" => VHDLStandard::VHDL1993,
-        "08" | "2008" => VHDLStandard::VHDL2008,
-        "19" | "2019" => VHDLStandard::VHDL2019,
-        other => {
-            eprintln!("error: unknown VHDL standard '{other}' (use 93, 08, or 19)");
-            process::exit(1);
-        }
-    };
-
-    let args: Vec<&String> = matches.get_many("files").unwrap().collect();
-    let write = matches.get_flag("write");
-    let check = matches.get_flag("check");
-
-    let files = resolve_paths(&args);
+    let arguments: Vec<&String> = matches.get_many("files").into_iter().flatten().collect();
+    let files = resolve_paths(&arguments);
     if files.is_empty() {
-        eprintln!("error: no .vhd or .vhdl files found");
-        process::exit(1);
+        fail("no .vhd or .vhdl files found");
     }
 
-    if write || check {
-        // Parallel: each file is independent when writing in-place or checking.
-        let had_error = AtomicBool::new(false);
-        let any_unformatted = AtomicBool::new(false);
-
-        files.par_iter().for_each(|path| {
-            let source = match fs::read_to_string(path) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("error: could not read {}: {}", path.display(), e);
-                    had_error.store(true, Ordering::Relaxed);
-                    return;
-                }
-            };
-            println!("file: {}", path.display());
-            let Some(formatted) = format_file(path, &source, &config, standard) else {
-                had_error.store(true, Ordering::Relaxed);
-                return;
-            };
-            if source == formatted {
-                return;
-            }
-            if check {
-                eprintln!("{} is not formatted", path.display());
-                any_unformatted.store(true, Ordering::Relaxed);
-            } else if let Err(e) = fs::write(path, &formatted) {
-                eprintln!("error: could not write {}: {}", path.display(), e);
-                had_error.store(true, Ordering::Relaxed);
-            }
-        });
-
-        if had_error.load(Ordering::Relaxed) || any_unformatted.load(Ordering::Relaxed) {
-            process::exit(1);
-        }
-    } else {
+    let write = matches.get_flag("write");
+    let check = matches.get_flag("check");
+    if !write && !check {
         // Sequential: stdout output must preserve file order.
         for path in &files {
-            let source = match fs::read_to_string(path) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("error: could not read {}: {}", path.display(), e);
-                    process::exit(1);
-                }
-            };
-            let Some(formatted) = format_file(path, &source, &config, standard) else {
-                process::exit(1);
-            };
+            let formatted = read_file(path)
+                .and_then(|source| format_file(path, &source, &config, standard))
+                .unwrap_or_else(|| process::exit(1));
             print!("{formatted}");
         }
+        return;
+    }
+
+    // Parallel: each file is independent when writing in-place or checking.
+    let failed = AtomicBool::new(false);
+    files.par_iter().for_each(|path| {
+        let Some(source) = read_file(path) else {
+            failed.store(true, Ordering::Relaxed);
+            return;
+        };
+        println!("file: {}", path.display());
+        let Some(formatted) = format_file(path, &source, &config, standard) else {
+            failed.store(true, Ordering::Relaxed);
+            return;
+        };
+        if source == formatted {
+            return;
+        }
+        if check {
+            eprintln!("{} is not formatted", path.display());
+            failed.store(true, Ordering::Relaxed);
+        } else if let Err(error) = fs::write(path, &formatted) {
+            eprintln!("error: could not write {}: {error}", path.display());
+            failed.store(true, Ordering::Relaxed);
+        }
+    });
+    if failed.load(Ordering::Relaxed) {
+        process::exit(1);
     }
 }
 
 fn cli() -> Command {
     Command::new("vhdl-fmt")
-    .version(env!("CARGO_PKG_VERSION"))
-    .about("A fast and opinionated VHDL code formatter")
-    .arg(
-        Arg::new("files")
-            .help("VHDL files or directories to format (directories are searched recursively for .vhd/.vhdl)")
-            .num_args(1..)
-            .required(true),
-    )
-    .arg(
-        Arg::new("write")
-            .long("write")
-            .short('w')
-            .help("Overwrite the input file(s) with the formatted output")
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new("check")
-            .long("check")
-            .short('c')
-            .help("Check whether file(s) are already formatted; exit non-zero if not")
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new("location")
-            .long("location")
-            .short('l')
-            .help("Path to a vhdl-fmt.toml configuration file")
-            .value_name("path"),
-    )
-    .arg(
-        Arg::new("standard")
-            .long("standard")
-            .short('s')
-            .help("VHDL standard to use for parsing (93, 08, 19)")
-            .value_name("std")
-            .default_value("08"),
-    )
+        .version(env!("CARGO_PKG_VERSION"))
+        .about("A fast and opinionated VHDL code formatter")
+        .arg(
+            Arg::new("files")
+                .help(
+                    "VHDL files or directories to format (directories are searched \
+                     recursively for .vhd/.vhdl)",
+                )
+                .num_args(1..)
+                .required(true),
+        )
+        .arg(
+            Arg::new("write")
+                .long("write")
+                .short('w')
+                .help("Overwrite the input file(s) with the formatted output")
+                .action(ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new("check")
+                .long("check")
+                .short('c')
+                .help("Check whether file(s) are already formatted; exit non-zero if not")
+                .action(ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new("location")
+                .long("location")
+                .short('l')
+                .help("Path to a vhdl-fmt.toml configuration file")
+                .value_name("path"),
+        )
+        .arg(
+            Arg::new("standard")
+                .long("standard")
+                .short('s')
+                .help("VHDL standard to use for parsing (93, 08, 19)")
+                .value_name("std")
+                .default_value("08"),
+        )
+}
+
+/// Print `message` as an error and exit with status 1.
+fn fail(message: &str) -> ! {
+    eprintln!("error: {message}");
+    process::exit(1);
+}
+
+fn parse_standard(matches: &ArgMatches) -> VHDLStandard {
+    let standard = matches.get_one::<String>("standard").map_or("08", String::as_str);
+    match standard {
+        "93" | "1993" => VHDLStandard::VHDL1993,
+        "08" | "2008" => VHDLStandard::VHDL2008,
+        "19" | "2019" => VHDLStandard::VHDL2019,
+        other => fail(&format!("unknown VHDL standard '{other}' (use 93, 08, or 19)")),
+    }
+}
+
+/// The contents of `path`; errors are reported on stderr.
+fn read_file(path: &Path) -> Option<String> {
+    fs::read_to_string(path)
+        .inspect_err(|error| eprintln!("error: could not read {}: {error}", path.display()))
+        .ok()
 }
 
 /// Format `source` (read from `path`) and verify the result (it parses, is
-/// stable, and keeps every comment).  Errors are reported on
-/// stderr.
+/// stable, and keeps every comment).  Errors are reported on stderr.
 fn format_file(
     path: &Path,
     source: &str,
     config: &FormatConfig,
     standard: VHDLStandard,
 ) -> Option<String> {
-    let formatted = match format_source(source, config, standard) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("error: could not parse {}: {}", path.display(), e);
-            return None;
-        }
-    };
-    match verify_formatting(source, &formatted, config, standard) {
-        Ok(stable) => Some(stable),
-        Err(e) => {
-            eprintln!("error: verification failed for {}: {}", path.display(), e);
-            None
-        }
-    }
+    format_and_verify(source, config, standard)
+        .inspect_err(|error| eprintln!("error: could not format {}: {error}", path.display()))
+        .ok()
 }
 
 // -----------------------------------------------------------------------------
 // Path resolution (files + recursive directory traversal)
 // -----------------------------------------------------------------------------
 
-fn resolve_paths(args: &[&String]) -> Vec<PathBuf> {
+fn is_vhdl_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == "vhd" || extension == "vhdl")
+}
+
+fn resolve_paths(arguments: &[&String]) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    for arg in args {
-        let path = Path::new(arg);
+    for argument in arguments {
+        let path = Path::new(argument);
         if path.is_dir() {
             collect_vhdl_files(path, &mut files);
-        } else if let Some(ext) = path.extension() {
-            if ext == "vhd" || ext == "vhdl" {
-                files.push(path.to_path_buf());
-            } else {
-                eprintln!(
-                    "error: {} is not a VHDL file (expected .vhd or .vhdl extension)",
-                    path.display()
-                );
-                process::exit(1);
-            }
+        } else if is_vhdl_file(path) {
+            files.push(path.to_path_buf());
         } else {
-            eprintln!(
-                "error: {} is not a VHDL file (expected .vhd or .vhdl extension)",
+            fail(&format!(
+                "{} is not a VHDL file (expected .vhd or .vhdl extension)",
                 path.display()
-            );
-            process::exit(1);
+            ));
         }
     }
     files.sort();
     files
 }
 
-fn collect_vhdl_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let entries = match fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(e) => {
-            eprintln!("warning: could not read directory {}: {}", dir.display(), e);
+fn collect_vhdl_files(directory: &Path, files: &mut Vec<PathBuf>) {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) => {
+            eprintln!("warning: could not read directory {}: {error}", directory.display());
             return;
         }
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect_vhdl_files(&path, out);
-        } else if let Some(ext) = path.extension()
-            && (ext == "vhd" || ext == "vhdl")
-        {
-            out.push(path);
+            collect_vhdl_files(&path, files);
+        } else if is_vhdl_file(&path) {
+            files.push(path);
         }
     }
 }
@@ -209,33 +192,22 @@ fn collect_vhdl_files(dir: &Path, out: &mut Vec<PathBuf>) {
 // Config loading
 // -----------------------------------------------------------------------------
 
+/// The configuration at `location`, else `vhdl-fmt.toml` or `.vhdl-fmt.toml`
+/// in the working directory, else the defaults.
 fn load_config(location: Option<&Path>) -> FormatConfig {
-    let config_path: Option<PathBuf> = if let Some(p) = location {
-        Some(p.to_path_buf())
-    } else {
+    let path = location.map(Path::to_path_buf).or_else(|| {
         ["vhdl-fmt.toml", ".vhdl-fmt.toml"]
-            .iter()
-            .map(Path::new)
-            .find(|p| p.exists())
-            .map(Path::to_path_buf)
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|path| path.exists())
+    });
+    let Some(path) = path else {
+        return FormatConfig::default();
     };
-
-    if let Some(path) = config_path {
-        let content = match fs::read_to_string(&path) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("error: could not read config {}: {}", path.display(), e);
-                process::exit(1);
-            }
-        };
-        match toml::from_str(&content) {
-            Ok(cfg) => return cfg,
-            Err(e) => {
-                eprintln!("error: could not parse config {}: {}", path.display(), e);
-                process::exit(1);
-            }
-        }
-    }
-
-    FormatConfig::default()
+    let content = fs::read_to_string(&path).unwrap_or_else(|error| {
+        fail(&format!("could not read config {}: {error}", path.display()))
+    });
+    toml::from_str(&content).unwrap_or_else(|error| {
+        fail(&format!("could not parse config {}: {error}", path.display()))
+    })
 }
