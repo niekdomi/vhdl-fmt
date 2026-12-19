@@ -49,11 +49,13 @@ impl<'a> Formatter<'a> {
     }
 
     fn format_attribute_designator(&self, attr: &AttributeDesignator) -> Doc<'a> {
-        let kw = match attr {
+        // Attribute names are identifiers, except the reserved words
+        // `range` and `subtype`.
+        let name = match attr {
             AttributeDesignator::Ident(sym) => return self.ident(&sym.item.name_utf8()),
-            AttributeDesignator::Type(TypeAttribute::Subtype) => "subtype",
+            AttributeDesignator::Type(TypeAttribute::Subtype) => return self.kw("subtype"),
+            AttributeDesignator::Range(RangeAttribute::Range) => return self.kw("range"),
             AttributeDesignator::Type(TypeAttribute::Element) => "element",
-            AttributeDesignator::Range(RangeAttribute::Range) => "range",
             AttributeDesignator::Range(RangeAttribute::ReverseRange) => "reverse_range",
             AttributeDesignator::Ascending => "ascending",
             AttributeDesignator::Left => "left",
@@ -87,7 +89,7 @@ impl<'a> Formatter<'a> {
             AttributeDesignator::PathName => "path_name",
             AttributeDesignator::Converse => "converse",
         };
-        self.kw(kw)
+        self.ident(name)
     }
 
     /// `<< class path : subtype >>`.

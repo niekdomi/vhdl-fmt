@@ -1,14 +1,7 @@
 # vhdl-fmt
 
-> A fast and opinionated VHDL code formatter designed to improve
-> readability and enforce consistency across your projects.
-
-> [!IMPORTANT]
-> The formatter is still a **work in progress**. Given the complexity of the VHDL
-> language specification and my limited familiarity with all its nuances, some
-> code may not be formatted correctly. In rare cases, parts of the code might be
-> unintentionally altered or omitted. If you run into any issues, please feel
-> free to open an issue or submit a pull request with a fix.
+> A fast and opinionated VHDL code formatter designed to improve readability
+> and enforce consistency across your projects.
 
 ## Installation
 
@@ -54,10 +47,17 @@ size = 4
 [casing]
 keywords = "preserve"    # | "lower_case" | "upper_case"
 identifiers = "preserve" # | "lower_case" | "upper_case"
-constants = "preserve"   # | "lower_case" | "upper_case"
 ```
 
-The formatter preserves the original casing by default.
+The formatter preserves the original casing by default. Unknown options are
+rejected with an error.
+
+- `keywords` applies to reserved words; attribute names (`'length`, `'event`,
+  ...) count as identifiers, except the reserved words `'range` and `'subtype`.
+- `constants` applies to every name declared with `constant` in the file,
+  wherever it is used in that file. Without name resolution, constants from
+  other files (e.g. via `use work.pkg.all`) are not recognized, and other
+  objects with the same name as a constant get its casing too.
 
 ### Opinionated Defaults
 
@@ -71,16 +71,17 @@ are **not configurable**:
 **Input:**
 
 ```vhdl
-if ((status_reg(overflow_flag_c) = '1') and (status_reg(carry_flag_c) = '1')) or ((status_reg(zero_flag_c) = '1') and (status_reg(sign_flag_c) = '1')) then
+if ((status_reg(overflow_flag_c) = '1') and (status_reg(carry_flag_c) = '1')) or ((status_reg(zero_flag_c) = '1') and (status_reg(sign_flag_c) = '1'))
+then
+    -- ...
+end if;
 ```
 
 **Output:**
 
 ```vhdl
-if ((status_reg(overflow_flag_c) = '1') and
-    (status_reg(carry_flag_c) = '1')) or
-   ((status_reg(zero_flag_c) = '1') and
-    (status_reg(sign_flag_c) = '1'))
+if ((status_reg(overflow_flag_c) = '1') and (status_reg(carry_flag_c) = '1')) or
+   ((status_reg(zero_flag_c) = '1') and (status_reg(sign_flag_c) = '1'))
 then
     -- ...
 end if;

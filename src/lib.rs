@@ -1,11 +1,12 @@
 pub mod config;
 pub mod fmt;
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use pretty::Arena;
 use vhdl_lang::ast::AnyDesignUnit;
-use vhdl_lang::{Token, VHDLParser, VHDLStandard};
+use vhdl_lang::{Token, VHDLParser, VHDLStandard, kind_str};
 
 use config::FormatConfig;
 use fmt::{Formatter, SourceText};
@@ -45,12 +46,14 @@ pub fn format_source(
     let arena = Arena::new();
     let text = SourceText::new(source);
 
+    let constants = constant_names(&units, &text);
+
     let mut output = String::new();
     for (i, (tokens, unit)) in units.iter().enumerate() {
         if i > 0 {
             output.push_str("\n\n");
         }
-        let formatter = Formatter::new(&arena, config, tokens, &text);
+        let formatter = Formatter::new(&arena, config, tokens, &text, &constants);
         let doc = formatter.format_design_unit(unit);
         doc.render_fmt(config.line_length, &mut output).map_err(|e| e.to_string())?;
     }
@@ -86,6 +89,31 @@ pub fn format_source(
         output = output.replace("\r\n", "\n").replace('\n', "\r\n");
     }
     Ok(output)
+}
+
+/// Lower-cased names declared with `constant` (`constant a, b : ...`) in any
+/// design unit of the file.  A plain token scan: the formatter has no name
+/// resolution, so `casing.constants` applies to these names wherever they
+/// appear in the file.
+fn constant_names(units: &DesignUnits, text: &SourceText<'_>) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for (tokens, _) in units {
+        for (i, token) in tokens.iter().enumerate() {
+            if kind_str(token.kind) != "constant" {
+                continue;
+            }
+            for t in &tokens[i + 1..] {
+                match kind_str(t.kind) {
+                    "{identifier}" => {
+                        names.extend(text.token_text(t).map(str::to_lowercase));
+                    }
+                    "," => {}
+                    _ => break,
+                }
+            }
+        }
+    }
+    names
 }
 
 /// Does `source` use CRLF line endings (judged by its first line break)?

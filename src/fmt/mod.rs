@@ -15,6 +15,7 @@ pub mod name;
 pub mod sequential;
 pub mod subprogram;
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use attr::CommentTracker;
@@ -132,6 +133,8 @@ pub struct Formatter<'a> {
     pub source: &'a SourceText<'a>,
     /// Pre-computed comment attributes and emission tracking.
     pub attrs: CommentTracker,
+    /// Lower-cased names declared with `constant` anywhere in the file.
+    pub constants: &'a HashSet<String>,
 }
 
 impl<'a> Formatter<'a> {
@@ -140,6 +143,7 @@ impl<'a> Formatter<'a> {
         config: &'a FormatConfig,
         tokens: &'a [Token],
         source: &'a SourceText<'a>,
+        constants: &'a HashSet<String>,
     ) -> Self {
         Self {
             arena,
@@ -147,6 +151,7 @@ impl<'a> Formatter<'a> {
             tokens,
             source,
             attrs: CommentTracker::new(tokens),
+            constants,
         }
     }
 
@@ -228,7 +233,15 @@ impl<'a> Formatter<'a> {
             Some(inner) if s.len() >= 2 => {
                 self.text(format!("\\{}\\", inner.replace('\\', "\\\\")))
             }
-            _ => self.arena.text(self.config.casing.identifiers.apply(s)),
+            _ => {
+                let casing = &self.config.casing;
+                let mode = casing
+                    .constants
+                    .as_ref()
+                    .filter(|_| self.constants.contains(&s.to_lowercase()))
+                    .unwrap_or(&casing.identifiers);
+                self.arena.text(mode.apply(s))
+            }
         }
     }
 

@@ -147,3 +147,62 @@ END ARCHITECTURE rtl;";
 
     assert_format_config(input, expected, &config);
 }
+
+#[test]
+fn casing_constants() {
+    let mut config = FormatConfig::default();
+    config.casing.identifiers = CasingMode::LowerCase;
+    config.casing.constants = Some(CasingMode::UpperCase);
+
+    let input = r"package P is
+constant Max_Val, Min_Val : Integer := 8;
+signal S : Integer := Max_Val;
+end P;";
+    let expected = r"package p is
+    constant MAX_VAL, MIN_VAL : integer := 8;
+    signal s                  : integer := MAX_VAL;
+end package p;";
+
+    assert_format_config(input, expected, &config);
+}
+
+#[test]
+fn casing_constants_follows_identifiers_by_default() {
+    let mut config = FormatConfig::default();
+    config.casing.identifiers = CasingMode::LowerCase;
+
+    let input = r"package P is
+constant Max_Val : Integer := 8;
+end P;";
+    let expected = r"package p is
+    constant max_val : integer := 8;
+end package p;";
+
+    assert_format_config(input, expected, &config);
+}
+
+#[test]
+fn attribute_names_use_identifier_casing() {
+    let mut config = FormatConfig::default();
+    config.casing.keywords = CasingMode::UpperCase;
+    config.casing.identifiers = CasingMode::LowerCase;
+
+    let input = r"package P is
+constant N : Integer := V'Length + V'Range'High;
+end P;";
+    let expected = r"PACKAGE p IS
+    CONSTANT n : integer := v'length + v'RANGE'high;
+END PACKAGE p;";
+
+    assert_format_config(input, expected, &config);
+}
+
+#[test]
+fn unknown_config_keys_are_rejected() {
+    let parse = toml::from_str::<FormatConfig>;
+    let err = parse("line_lenght = 40").unwrap_err();
+    assert!(err.to_string().contains("line_lenght"));
+    let err = parse("[casing]\nkeyword = \"upper_case\"").unwrap_err();
+    assert!(err.to_string().contains("keyword"));
+    assert_eq!(parse("line_length = 40").map(|c| c.line_length), Ok(40));
+}

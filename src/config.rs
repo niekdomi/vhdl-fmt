@@ -5,7 +5,7 @@
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct FormatConfig {
     pub line_length: usize,
     pub indentation: IndentConfig,
@@ -23,7 +23,7 @@ impl Default for FormatConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct IndentConfig {
     pub size: usize,
 }
@@ -35,11 +35,13 @@ impl Default for IndentConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct CasingConfig {
     pub keywords: CasingMode,
     pub identifiers: CasingMode,
-    pub constants: CasingMode,
+    /// Casing of constant names; `None` follows `identifiers`.  Applies to
+    /// names declared with `constant` in the same file, wherever they occur.
+    pub constants: Option<CasingMode>,
 }
 
 impl Default for CasingConfig {
@@ -47,7 +49,7 @@ impl Default for CasingConfig {
         Self {
             keywords: CasingMode::Preserve,
             identifiers: CasingMode::Preserve,
-            constants: CasingMode::Preserve,
+            constants: None,
         }
     }
 }

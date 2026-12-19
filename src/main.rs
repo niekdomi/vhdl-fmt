@@ -213,8 +213,11 @@ fn load_config(location: Option<&Path>) -> FormatConfig {
     let config_path: Option<PathBuf> = if let Some(p) = location {
         Some(p.to_path_buf())
     } else {
-        let candidate = Path::new("vhdl-fmt.toml");
-        candidate.exists().then(|| candidate.to_path_buf())
+        ["vhdl-fmt.toml", ".vhdl-fmt.toml"]
+            .iter()
+            .map(Path::new)
+            .find(|p| p.exists())
+            .map(Path::to_path_buf)
     };
 
     if let Some(path) = config_path {
