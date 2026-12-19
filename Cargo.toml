@@ -11,9 +11,6 @@ serde = { version = "1.0", features = ["derive"] }
 toml = "1.0.6"
 vhdl_lang = "0.88.0"
 
-[dev-dependencies]
-similar = "3.3.0"
-
 [lints.clippy]
 allow_attributes_without_reason = "deny"
 assertions_on_result_states = "deny"
