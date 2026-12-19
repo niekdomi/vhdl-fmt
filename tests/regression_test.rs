@@ -5,7 +5,7 @@
 //! that the output formats to itself.
 
 mod common;
-use common::assert_format;
+use common::{assert_format, fmt};
 
 /// A comment in front of `end if` used to be dropped.
 #[test]
@@ -579,5 +579,21 @@ begin
                      (ctrl_i.ir_funct3(2) = '0') and
                      (x = y) else '0';
 end architecture a;"#,
+    );
+}
+
+/// Output ends with exactly one newline.
+#[test]
+fn output_ends_with_one_newline() {
+    assert_eq!(fmt("entity e is\nend e;"), "entity e is\nend entity e;\n");
+    assert_eq!(fmt("entity e is\nend e;\n\n\n"), "entity e is\nend entity e;\n");
+}
+
+/// CRLF line endings are kept.
+#[test]
+fn crlf_line_endings_are_kept() {
+    assert_eq!(
+        fmt("-- c\r\nentity e is\r\nend e;\r\n"),
+        "-- c\r\nentity e is\r\nend entity e;\r\n"
     );
 }

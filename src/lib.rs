@@ -76,7 +76,21 @@ pub fn format_source(
         }
     }
 
+    // End with exactly one newline, in the line ending style of the input.
+    let mut output = output.trim_end().to_string();
+    if !output.is_empty() {
+        output.push('\n');
+    }
+    if uses_crlf(source) {
+        // Block comments keep their source line endings: normalize first.
+        output = output.replace("\r\n", "\n").replace('\n', "\r\n");
+    }
     Ok(output)
+}
+
+/// Does `source` use CRLF line endings (judged by its first line break)?
+fn uses_crlf(source: &str) -> bool {
+    source.find('\n').is_some_and(|i| source[..i].ends_with('\r'))
 }
 
 /// Verify a formatting result: it must parse, be idempotent, and keep every

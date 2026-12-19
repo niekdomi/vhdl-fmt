@@ -10,6 +10,8 @@ fn fmt_with_config(input: &str, config: &FormatConfig) -> String {
 
 fn assert_format_config(input: &str, expected: &str, config: &FormatConfig) {
     let result = fmt_with_config(input, config);
+    // Formatted files end with a newline; expectations are written without.
+    let expected = format!("{expected}\n");
     if result != expected {
         eprintln!(
             r"

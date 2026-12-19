@@ -34,6 +34,7 @@ pub fn fmt(input: &str) -> String {
 #[allow(dead_code, reason = "not every test file uses every helper")]
 pub fn assert_format(input: &str, expected: &str) {
     let result = fmt(input);
+    let expected = with_final_newline(expected);
     if result != expected {
         // Location of the test that invoked this function
         let caller_loc: &'static Location<'static> = Location::caller();
@@ -115,6 +116,7 @@ pub fn fmt_with_config(input: &str, config: &FormatConfig) -> String {
 #[allow(dead_code, reason = "not every test file uses every helper")]
 pub fn assert_format_with_config(input: &str, expected: &str, config: &FormatConfig) {
     let result = fmt_with_config(input, config);
+    let expected = with_final_newline(expected);
     if result != expected {
         // Location of the test that invoked this function
         let caller_loc: &'static Location<'static> = Location::caller();
@@ -199,5 +201,15 @@ ASSERT_IDEMPOTENT FAILED
 
         eprintln!("{msg}");
         panic!("{}", msg);
+    }
+}
+
+/// Expected outputs are written without the final newline every formatted
+/// file ends with.
+fn with_final_newline(expected: &str) -> String {
+    if expected.is_empty() || expected.ends_with('\n') {
+        expected.to_string()
+    } else {
+        format!("{expected}\n")
     }
 }
