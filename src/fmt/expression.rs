@@ -74,21 +74,27 @@ impl<'a> Formatter<'a> {
                 // operand or the operator goes after the operator; comments
                 // on lines of their own (in front of the operator or the
                 // right operand) go in front of the right operand.
+                //
+                // With just two operands, the right one stays on the
+                // operator's line when it fits, even if the left one is
+                // broken: `(a or b) = '0'`.
+                let single = op_tokens.len() == 1;
                 operands
                     .zip(op_tokens)
                     .fold(first, |doc, ((operand, start), tok)| {
                         let comments = self.take_trailing(tok - 1, tok);
-                        let after_op = if comments.is_empty() {
-                            self.line()
-                        } else {
-                            self.comments_doc(comments).append(self.hardline())
-                        };
-                        doc.append(self.space())
-                            .append(op_doc.clone())
-                            .append(after_op)
-                            .append(self.leading_comments(tok))
+                        let rest = self
+                            .leading_comments(tok)
                             .append(self.leading_comments(start))
-                            .append(operand)
+                            .append(operand);
+                        let rest = if !comments.is_empty() {
+                            self.comments_doc(comments).append(self.hardline()).append(rest)
+                        } else if single {
+                            self.line().append(rest).group()
+                        } else {
+                            self.line().append(rest)
+                        };
+                        doc.append(self.space()).append(op_doc.clone()).append(rest)
                     })
                     .align()
                     .group()

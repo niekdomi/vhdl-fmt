@@ -597,3 +597,31 @@ fn crlf_line_endings_are_kept() {
         "-- c\r\nentity e is\r\nend entity e;\r\n"
     );
 }
+
+/// With two operands, the right one stays on the operator's line when it
+/// fits, even if the left one is broken.
+#[test]
+fn short_right_operand_stays_on_operator_line() {
+    assert_format(
+        r"architecture a of e is
+begin
+process begin
+if ((ops.rs1_class(fp_class_pos_inf_c) or ops.rs2_class(fp_class_pos_inf_c) or ops.rs1_class(fp_class_neg_inf_c)) = '0') then
+null;
+end if;
+end process;
+end a;",
+        r"architecture a of e is
+begin
+    process
+    begin
+        if ((ops.rs1_class(fp_class_pos_inf_c) or
+             ops.rs2_class(fp_class_pos_inf_c) or
+             ops.rs1_class(fp_class_neg_inf_c)) = '0')
+        then
+            null;
+        end if;
+    end process;
+end architecture a;",
+    );
+}
