@@ -21,20 +21,67 @@ fn main() {
         fail("no .vhd or .vhdl files found");
     }
 
-    let write = matches.get_flag("write");
-    let check = matches.get_flag("check");
-    if !write && !check {
-        // Sequential: stdout output must preserve file order.
-        for path in &files {
-            let formatted = read_file(path)
-                .and_then(|source| format_file(path, &source, &config, standard))
-                .unwrap_or_else(|| process::exit(1));
-            print!("{formatted}");
-        }
-        return;
+    let pool = rayon::ThreadPoolBuilder::new()
+        .stack_size(WORKER_STACK_SIZE)
+        .build()
+        .unwrap_or_else(|error| fail(&format!("could not start worker threads: {error}")));
+    let mode = if matches.get_flag("check") {
+        Mode::Check
+    } else if matches.get_flag("write") {
+        Mode::Write
+    } else {
+        Mode::Print
+    };
+    let succeeded = pool.install(|| match mode {
+        Mode::Print => print_formatted(&files, &config, standard),
+        Mode::Check | Mode::Write => format_in_place(&files, &config, standard, mode),
+    });
+    if !succeeded {
+        process::exit(1);
     }
+}
 
-    // Parallel: each file is independent when writing in-place or checking.
+/// Stack size of the formatting threads.  Deeply nested source (such as a
+/// chain of thousands of `&` operands) is parsed and formatted recursively.
+const WORKER_STACK_SIZE: usize = 64 << 20;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Print the formatted files to stdout.
+    Print,
+    /// Report the files that are not formatted.
+    Check,
+    /// Overwrite the files with their formatted text.
+    Write,
+}
+
+/// Format the files in parallel and print them in order, up to the first one
+/// that fails.  Returns whether all succeeded.
+fn print_formatted(files: &[PathBuf], config: &FormatConfig, standard: VHDLStandard) -> bool {
+    let outputs: Vec<Option<String>> = files
+        .par_iter()
+        .map(|path| {
+            let source = read_file(path)?;
+            format_file(path, &source, config, standard)
+        })
+        .collect();
+    for output in outputs {
+        let Some(formatted) = output else {
+            return false;
+        };
+        print!("{formatted}");
+    }
+    true
+}
+
+/// Check or overwrite the files, in parallel.  Returns whether all were
+/// formatted already (check) or written (write).
+fn format_in_place(
+    files: &[PathBuf],
+    config: &FormatConfig,
+    standard: VHDLStandard,
+    mode: Mode,
+) -> bool {
     let failed = AtomicBool::new(false);
     files.par_iter().for_each(|path| {
         let Some(source) = read_file(path) else {
@@ -42,14 +89,14 @@ fn main() {
             return;
         };
         println!("file: {}", path.display());
-        let Some(formatted) = format_file(path, &source, &config, standard) else {
+        let Some(formatted) = format_file(path, &source, config, standard) else {
             failed.store(true, Ordering::Relaxed);
             return;
         };
         if source == formatted {
             return;
         }
-        if check {
+        if mode == Mode::Check {
             eprintln!("{} is not formatted", path.display());
             failed.store(true, Ordering::Relaxed);
         } else if let Err(error) = fs::write(path, &formatted) {
@@ -57,9 +104,7 @@ fn main() {
             failed.store(true, Ordering::Relaxed);
         }
     });
-    if failed.load(Ordering::Relaxed) {
-        process::exit(1);
-    }
+    !failed.load(Ordering::Relaxed)
 }
 
 fn cli() -> Command {
