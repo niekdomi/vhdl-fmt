@@ -1,0 +1,29 @@
+dictionaries = ["en_us"]
+
+words = [
+  "alignable",
+  "downto",
+  "hardline",
+  "idents",
+  "leftof",
+  "nand",
+  "rfind",
+  "rightof",
+  "rol",
+  "ror",
+  "sll",
+  "srl",
+  "succ",
+  "uninstantiated",
+  "vunit",
+  "xnor",
+]
+
+ignore_paths = [
+  "tests/**/*.rs",
+]
+
+include_paths = ["**/*.rs", "**/*.md"]
+
+use_global = false
+min_word_length = 0
